@@ -355,6 +355,52 @@ std::optional<atu::Status> TxControl::atu_report() {              // never along
     return atu_report_locked();
 }
 
+BridgeBurst TxControl::bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p) { forget_prep();
+    std::lock_guard<std::mutex> l(op_); BridgeBurst r; Busy b(*this);
+    if (!armed_) { r.why_not = "transmit is not armed"; return r; }
+    const int band = txm::band_of(mhz * 1e6);
+    if (band < 0) { r.why_not = "outside the amateur bands"; return r; }
+    if (!(power_w >= 1) || power_w > kBridgeMaxW) { r.why_not = "bridge-null power must be 1..50 W"; return r; }
+    if (!(seconds >= 1) || seconds > kBridgeMaxS) { r.why_not = "a burst lasts 1..4 s"; return r; }
+    if (!(max_swr >= 1.5) || max_swr > 4.0) { r.why_not = "the SWR limit must be 1.5..4.0"; return r; }
+    if (o.tx_ant < 1 || o.tx_ant > 3) { r.why_not = "transmit antenna must be ANT1..ANT3"; return r; }
+    const double k = k_for(band);
+    if (!(k > 1000)) { r.why_not = std::string("no measured drive on ") + txm::band_name(band) + ": run Measure drive (or Calibrate with a load) first"; return r; }
+    const double drive = std::sqrt(power_w / k), cap = std::min(std::sqrt(1.1 * kBridgeMaxW / k), txs::kAbsoluteMaxDrive);
+    if (drive > cap) { r.why_not = "the drive for this power is above the ceiling"; return r; }
+    if (auto why = lines_ready(mhz); !why.empty()) { r.why_not = why; return r; }
+    prepare(mhz, 1, o.tx_ant);
+    txo::ToneSource src(o.rate, 8); src.set_tap(iq_tap()); src.set_cap(cap); src.set_target(drive); src.set_tone_hz(o.tone_hz); src.set_mirror(o.mirror_q);
+    src.set_correction(cal_.image_gain[size_t(band)], cal_.image_phase[size_t(band)]);
+    txo::Stream st(pcm_(o.rate), src); clk_.sleep(0.3);
+    if (st.failed()) { r.why_not = "the I/Q stream failed to start"; return r; }
+    GateConfig gc; gc.max_key_s = seconds + 1.0; gc.max_fwd_w = 1.2 * power_w; gc.hard_fwd_w = 1.4 * power_w; gc.max_rev_w = 0.4 * power_w; gc.max_swr = max_swr; gc.swr_min_fwd_w = 2.0; gc.grace_s = 0.2;
+    KeyHook kh(key_hook_);
+    TxGate gate(fx_, gc, clk_); gate.arm(); std::string why;
+    if (abort_) { r.why_not = "stopped before keying"; return r; }
+    if (!gate.key("bridge null burst", gc.max_key_s, &why)) { r.why_not = why; r.unkey_failed = gate.unkey_failed(); note_stop(why); return r; }
+    keyed_ = true; src.set_keyed(true);
+    const double t0 = clk_.now(); double sf = 0, sr = 0, sa = 0, ss = 0; int n = 0, ns = 0;
+    while (gate.keyed()) {
+        if (abort_) { gate.unkey("aborted"); break; }
+        if (st.failed()) { gate.unkey("the I/Q stream failed"); break; }
+        txm::Reading rd; int af = 0, ar = 0;
+        try { af = int(fx_.get("RDAL_OP_READ_PA_ADC", txm::kAdcFwd)); ar = int(fx_.get("RDAL_OP_READ_PA_ADC", txm::kAdcRev)); rd = txm::read(cal_.meter, band, af, ar); }
+        catch (const std::exception& e) { gate.unkey(std::string("meter read failed: ") + e.what()); break; }
+        if (p) p({clk_.now() - t0, src.level(), rd});
+        gate.report(rd); gate.tick(); if (!gate.keyed()) break;
+        const double t = clk_.now() - t0;
+        if (t >= std::min(1.0, seconds / 2)) { sf += rd.fwd_w; sr += rd.rev_w; sa += ar; ++n; if (rd.swr) { ss += *rd.swr; ++ns; } }   // after the soft start: settled
+        if (t >= seconds) { gate.unkey("burst finished"); break; }
+        clk_.sleep(0.05);
+    }
+    src.set_keyed(false); gate.ensure_unkeyed(2.0); keyed_ = false;
+    r.stop = gate.last_unkey_reason(); r.unkey_failed = gate.unkey_failed(); r.seconds = clk_.now() - t0; note_stop(r.stop);
+    if (n > 0) { r.fwd_w = sf / n; r.rev_w = sr / n; r.adc_rev = sa / n; r.rev_mv = rev_millivolts(r.adc_rev); r.samples = n; }
+    if (ns > 0) r.swr = ss / ns;
+    r.ok = r.stop == "burst finished" && n > 0;
+    return r;
+}
 bool TxControl::set_atu_relays(int ind, int cap, bool hiz, const LogFn& log) { forget_prep();
     std::lock_guard<std::mutex> l(op_);
     if (!armed_) { say(log, "transmit is not armed"); return false; }

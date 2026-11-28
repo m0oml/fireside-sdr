@@ -1261,3 +1261,22 @@ TEST(fm_refusals_time_out_and_the_1750_burst_lasts_at_most_a_second) {
         std::printf("  1750 Hz burst in %d windows of 0.1 s\n", windows); CHECK(windows >= 8 && windows <= 11);
     }
 }
+TEST(tx_control_bridge_null_burst_keys_one_short_carrier_and_reports_the_reflected_millivolts) {   // firesidekey bridge-null (2026-11-28)
+    if (backup_image().empty()) return;
+    TxRig r; r.tx->arm(backup_image(), backup_image()); txc::Options o; o.tx_ant = 3; r.sim.k = 11150; r.sim.band = 9;   // the simulated meter on 10 m
+    CHECK(!r.tx->bridge_burst(28.1, 50, 3, 3.0, o).why_not.empty());                                   // 10 m never measured: refused, nothing keyed
+    CHECK(!r.sim.keyed);
+    r.tx->set_k(9, 11150);
+    CHECK(r.tx->bridge_burst(28.1, 51, 3, 3.0, o).why_not.find("1..50") != std::string::npos);        // above the factory's 50 W
+    CHECK(r.tx->bridge_burst(28.1, 50, 5, 3.0, o).why_not.find("1..4") != std::string::npos);         // bursts stay short
+    CHECK(r.tx->bridge_burst(28.1, 50, 3, 5.0, o).why_not.find("1.5..4.0") != std::string::npos);
+    const size_t w0 = r.bus.writes.size(); (void)w0;
+    auto b = r.tx->bridge_burst(28.1, 20, 2, 3.0, o);
+    CHECK(b.ok); CHECK(b.stop == "burst finished"); CHECK(!r.sim.keyed); CHECK(b.seconds > 1.9 && b.seconds < 3.0);
+    CHECK(b.fwd_w > 15 && b.fwd_w < 25); CHECK(b.rev_w > 0.2 && b.rev_w < 0.6);                     // sim: reflected 2 % of forward
+    CHECK(b.rev_mv > 0 && std::fabs(b.rev_mv - txc::rev_millivolts(b.adc_rev)) < 1e-9); CHECK(b.samples > 5);
+    const auto ant = sent(r, "RDAL_OP_SET_TX_ANT"); CHECK(!ant.empty() && ant.back().d1 == 3u);       // on the load's jack
+    r.sim.rev_frac = 0.6; auto t = r.tx->bridge_burst(28.1, 20, 2, 3.0, o);                            // a bad load: the gate trips, nothing more is sent
+    CHECK(!t.ok); CHECK(!r.sim.keyed); CHECK(t.stop.find("reflected") != std::string::npos || t.stop.find("SWR") != std::string::npos);
+    CHECK_NEAR(txc::rev_millivolts(4096), 2500.0, 1e-9); CHECK_NEAR(txc::rev_millivolts(16.384), 10.0, 1e-9);
+}

@@ -17,6 +17,12 @@
 //        poll tuner and PA meter, unkey. The gate: 15 s, forward reading <= 30 W, reflected <= 20 W (fixed: the readings swing while the tuner searches); SWR is NOT a stop while the tuner searches (as PowerSDR:
 //        atu_tuning skips its SWR protection), which is why the power is limited to 15 W (PowerSDR tunes at 15 W). On a pass the band's relays go to --memory
 //        (default ~/.config/fireside/atu-memory.txt).
+//   firesidekey --fw /dev/fw1 --backup F.bin bridge-null --load-connected [--ant N (1..3, default 1)] [--freq MHZ (default 28.1)] [--power W (default 50, <= 50)]
+//        [--seconds S (burst, default 3, <= 4)] [--max-swr X (default 3.0, 1.5..4)]
+//        PA bridge null (FLEX-5000 BITE "Null Bridge"): with a 50 ohm load (or a 20 dB+ power attenuator) on the jack, each Enter keys ONE short carrier and prints
+//        the reflected detector in mV (target < 10 mV, > 50 mV a problem) against the last and the best burst. Turn trimmer C45 on the PA board (beside T5, near
+//        PA OUT) only with the carrier OFF, tool removed before the next Enter. q + Enter (or Ctrl-D) ends. Needs the band's measured drive (tx-drive.txt).
+//        Meant to be run over SSH from a phone at the radio. A 10 m reading of SWR ~3 on a good load is what this fixes: --max-swr 4 if the gate trips at first.
 // Before any write the EEPROM is read and must equal --backup byte for byte (the calibration the steps use is the radio's own).
 // The gate's limits for these tests: 3 s, 5 W. Never more.
 #include <chrono>
@@ -45,7 +51,8 @@
 
 using namespace fireside;
 namespace {
-void usage() { std::fputs("usage: firesidekey --fw /dev/fwN --backup TRX.bin (key-test [--seconds S] (no RF, read-only: the KEY jack and PTT) | mic-test [--freq MHZ] [--seconds S] (no RF: mic level + PTT) | atu-report | atu-relays IND CAP HIZ | bias | key-silent --freq MHZ [--seconds S] [--rate HZ] [--alsa DEV] |\n              ramp --freq MHZ --confirm-clear [--target W (<= 5, default 2)] [--hold S (<= 10, default 0.5)] [--tone HZ (default 1000)] [--no-mirror-q (re-test only: mirrored is right)] [--rate HZ] [--alsa DEV])\n", stderr); }
+void usage() { std::fputs("usage: firesidekey --fw /dev/fwN --backup TRX.bin (key-test [--seconds S] (no RF, read-only: the KEY jack and PTT) | mic-test [--freq MHZ] [--seconds S] (no RF: mic level + PTT) | atu-report | atu-relays IND CAP HIZ | bias | key-silent --freq MHZ [--seconds S] [--rate HZ] [--alsa DEV] |\n              ramp --freq MHZ --confirm-clear [--target W (<= 5, default 2)] [--hold S (<= 10, default 0.5)] [--tone HZ (default 1000)] [--no-mirror-q (re-test only: mirrored is right)] [--rate HZ] [--alsa DEV] |\n"
+               "              bridge-null --load-connected [--ant N] [--freq MHZ (28.1)] [--power W (50)] [--seconds S (3)] [--max-swr X (3.0)] [--rate HZ] [--alsa DEV])\n", stderr); }
 void say(const std::string& s) { std::printf("%s\n", s.c_str()); std::fflush(stdout); }
 std::vector<uint8_t> read_file(const std::string& p) { std::ifstream in(p, std::ios::binary); if (!in) throw std::runtime_error("cannot read " + p); return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}; }
 void sleep_s(double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }
@@ -58,15 +65,16 @@ void print_status(const atu::Status& s) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string fw, backup, cmd, alsa = "hw:CARD=MyProduct,DEV=0"; double freq = 0, seconds = 1.0, rate = 48000, target_w = 2.0, tone_hz = 1000, hold_s = 0.5, tune_w = 3.0, threshold = 1.5, kcal = 0; std::string memfile; bool confirm = false, mirror_q = true, reset_relays = false; std::vector<std::string> rest;
+    std::string fw, backup, cmd, alsa = "hw:CARD=MyProduct,DEV=0"; double freq = 0, seconds = 1.0, rate = 48000, target_w = 2.0, tone_hz = 1000, hold_s = 0.5, tune_w = 3.0, threshold = 1.5, kcal = 0; std::string memfile; bool confirm = false, mirror_q = true, reset_relays = false, load_ok = false, power_set = false, seconds_set = false; int tx_ant = 1; double bn_power = 50, bn_seconds = 3, bn_swr = 3.0; std::vector<std::string> rest;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i]; auto next = [&] { if (i + 1 >= argc) throw std::invalid_argument("missing value after " + a); return std::string(argv[++i]); };
         try {
             if (a == "--fw") fw = next(); else if (a == "--backup") backup = next(); else if (a == "--alsa") alsa = next();
             else if (a == "--freq") freq = std::stod(next()); else if (a == "--rate") rate = std::stod(next()); else if (a == "--target") target_w = std::stod(next()); else if (a == "--tone") tone_hz = std::stod(next()); else if (a == "--hold") hold_s = std::stod(next());
-            else if (a == "--power") tune_w = std::stod(next()); else if (a == "--swr") threshold = std::stod(next()); else if (a == "--k") kcal = std::stod(next());
+            else if (a == "--power") { tune_w = std::stod(next()); power_set = true; } else if (a == "--swr") threshold = std::stod(next()); else if (a == "--k") kcal = std::stod(next());
             else if (a == "--memory") memfile = next();
-            else if (a == "--confirm-clear") confirm = true; else if (a == "--reset-relays") reset_relays = true; else if (a == "--mirror-q") mirror_q = true; else if (a == "--no-mirror-q") mirror_q = false; else if (a == "--seconds") seconds = std::stod(next());
+            else if (a == "--load-connected") load_ok = true; else if (a == "--ant") tx_ant = std::stoi(next()); else if (a == "--max-swr") bn_swr = std::stod(next());
+            else if (a == "--confirm-clear") confirm = true; else if (a == "--reset-relays") reset_relays = true; else if (a == "--mirror-q") mirror_q = true; else if (a == "--no-mirror-q") mirror_q = false; else if (a == "--seconds") { seconds = std::stod(next()); seconds_set = true; }
             else if (cmd.empty()) cmd = a; else rest.push_back(a);
         } catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); usage(); return 2; }
     }
@@ -190,6 +198,44 @@ int main(int argc, char** argv) {
                                            max_fwd, max_rev, (unsigned long long)st.frames(), (unsigned long long)st.underruns()); say(m);
                 for (auto& l : gate.log()) say("  gate: " + l);
             }
+            return rc;
+        }
+        if (cmd == "bridge-null") {                                   // through the shared transmit controller (TxControl::bridge_burst), one burst per Enter
+            if (!load_ok) throw std::invalid_argument("put a 50 ohm load (or a 20 dB+ power attenuator) on the jack, then add --load-connected");
+            const double mhz = freq > 0 ? freq : 28.1; const int band = txm::band_of(mhz * 1e6);
+            if (power_set) bn_power = tune_w; if (seconds_set) bn_seconds = seconds;
+            if (band < 0) throw std::invalid_argument("--freq must be inside an amateur band");
+            if (rate != 48000 && rate != 96000 && rate != 192000) throw std::invalid_argument("--rate 48000, 96000 or 192000");
+            txc::Options o; o.rate = rate; o.tone_hz = tone_hz; o.mirror_q = mirror_q; o.tx_ant = tx_ant;
+            const std::string ant = "ANT" + std::to_string(tx_ant);
+            run_startup(fx, mhz, ant, say); down.armed = true; sleep_s(kSettleBeforeAudioS);
+            txc::TxControl tx(fx, [&](double r) { return open_alsa_play(alsa, r, 8, 1024); });
+            tx.arm(img, want, say);
+            const char* home = std::getenv("HOME"); const std::string drive_file = std::string(home ? home : ".") + "/.config/fireside/tx-drive.txt";
+            { std::ifstream in(drive_file); std::string text; if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); tx.set_all_k(txc::parse_drive_text(text)); }
+            {   // the ATU (in front of every jack) straight through for a load
+                atu::Atu a(fx); a.drain(); const bool ok = a.set_relays(0, 0, true); say(ok ? "ATU set straight through (ind 0 cap 0, no RF)" : "ATU relays NOT confirmed straight through: continuing, the gate's SWR limit checks the match"); }
+            char m[260];
+            std::snprintf(m, sizeof m, "bridge null on %.4f MHz, %s, %.0f W bursts of %.1f s (SWR limit %.1f). Enter = one burst; q + Enter = end.\n"
+                          "Turn C45 ONLY with the carrier off, and take the tool away before pressing Enter. Target: under 10 mV (over 50 mV is a problem).",
+                          mhz, ant.c_str(), bn_power, bn_seconds, bn_swr); say(m);
+            double last = -1, best = -1; int nb = 0, rc = 0;
+            for (std::string line; ; ) {
+                std::printf("> "); std::fflush(stdout);
+                if (!std::getline(std::cin, line) || line == "q" || line == "Q") break;
+                ++nb;
+                const auto r = tx.bridge_burst(mhz, bn_power, bn_seconds, bn_swr, o);
+                if (r.unkey_failed) { say("!!! THE UNKEY DID NOT GET THROUGH: THE RADIO MAY STILL BE TRANSMITTING. POWER IT OFF NOW."); rc = 1; break; }
+                if (!r.why_not.empty()) { say("burst refused: " + r.why_not); rc = 1; break; }
+                if (!r.ok) { std::snprintf(m, sizeof m, "burst %d STOPPED: %s (fwd %.1f W, rev %.2f W). Nothing more is sent until you press Enter again.", nb, r.stop.c_str(), r.fwd_w, r.rev_w); say(m); continue; }
+                const char* trend = last < 0 ? "first" : r.rev_mv < last - 0.3 ? "LOWER than last" : r.rev_mv > last + 0.3 ? "HIGHER than last" : "about the same as last";
+                if (best < 0 || r.rev_mv < best) best = r.rev_mv;
+                std::snprintf(m, sizeof m, "burst %d: %5.1f mV  (%s%s)  best %.1f mV   fwd %.1f W  rev %.2f W  SWR %.2f", nb, r.rev_mv, trend,
+                              last < 0 ? "" : (" " + std::to_string(last).substr(0, std::to_string(last).find('.') + 2) + " mV").c_str(), best, r.fwd_w, r.rev_w, r.swr); say(m);
+                if (r.rev_mv < 10) say("  under 10 mV: a good null");
+                last = r.rev_mv;
+            }
+            std::snprintf(m, sizeof m, "bridge null ended after %d burst(s); best %.1f mV", nb, best < 0 ? 0.0 : best); say(m);
             return rc;
         }
         if (cmd == "ramp" || cmd == "tune") {                         // both through the shared transmit controller (fireside/tx_control.h), as the GUI

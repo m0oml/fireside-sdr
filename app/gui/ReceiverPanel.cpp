@@ -107,7 +107,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
     meter_text_->setFixedHeight(2 * meter_text_->fontMetrics().lineSpacing() + 2); meter_text_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto* meter_body = new QVBoxLayout; meter_body->setSpacing(2); meter_body->addWidget(meter_); meter_body->addWidget(meter_text_);
     meters_grid_ = new QGridLayout; meters_grid_->setHorizontalSpacing(16); meters_grid_->setVerticalSpacing(2); meters_grid_->addLayout(meter_body, 0, 0);
-    signal_card_ = card("Meters: signal (dBFS, not calibrated) and transmit power", meters_grid_);
+    signal_card_ = card("Meters: signal and transmit power", meters_grid_);   // the meter line itself says (checked) / (factory table) / (uncal)
     root->addLayout(header);
 
     // ---- display: spectrum over waterfall in one panel

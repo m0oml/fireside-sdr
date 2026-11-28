@@ -53,6 +53,16 @@ struct TuneResult {
     int searches = 0;                                             // full searches run (at most kTuneSearches)
 };
 inline constexpr int kTuneSearches = 3;
+// One carrier burst for the PA bridge null (FLEX-5000 BITE "Null Bridge": ~50 W into a dummy load, the reflected detector nulled with trimmer C45 on the
+// PA board; < 10 mV good, > 50 mV a problem). The trimmer is turned between bursts with the carrier off (user 2026-11-28: no ceramic tool, radio in a cupboard).
+struct BridgeBurst {
+    bool ok = false;                     // the burst ran its full length
+    std::string stop, why_not; bool unkey_failed = false;
+    double seconds = 0, fwd_w = 0, rev_w = 0, swr = 0, rev_mv = 0; double adc_rev = 0; int samples = 0;   // averaged over the settled part of the burst
+};
+inline constexpr double kBridgeMaxW = 50.0;            // the factory's null power; this command only (user OK 2026-11-28; every other test carrier stays at 30 W)
+inline constexpr double kBridgeMaxS = 4.0;
+inline double rev_millivolts(double adc) { return adc / 4096.0 * 2500.0; }   // PowerSDR ReadRefPowerVolts: count / 4096 * 2.5 V
 inline constexpr double kLoadSwrMargin = 0.4;   // the saved-setting check: our SWR at most this above the band's reading on a good load
 
 // Voice: 48 kHz mono audio in (the PC's capture, or the radio's mic input ch7 from the duplex stream).
@@ -210,6 +220,9 @@ public:
     // No RF: put a band's stored relays back. false if nothing is stored or the tuner does not report them.
     bool restore_relays(int band, int ant = 1, const LogFn& log = {});
     bool set_atu_relays(int ind, int cap, bool hiz, const LogFn& log = {});
+    // One bridge-null burst: a steady carrier of `power_w` (1..kBridgeMaxW) for `seconds` (1..kBridgeMaxS) on `mhz` into a load on o.tx_ant, from the band's
+    // MEASURED drive (refused without one). The gate: forward <= 1.2 x power (1.4 x at once), reflected <= 0.4 x power, SWR <= max_swr (1.5..4.0).
+    BridgeBurst bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p = {});
     // Our PA meter's SWR on a good 50 ohm load, per band (Calibrate with a load; 0 = not measured). The saved-setting check then wants our reading
     // within kLoadSwrMargin of it: the tuner's own meter barely sees a moderate mismatch (60 m 2026-11-28: tuner 1.00..1.32 while ours read 2.86
     // against 1.44 on the load, and overs tripped at SWR 3.0).

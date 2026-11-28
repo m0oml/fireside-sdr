@@ -80,21 +80,25 @@ struct VoiceOptions {
     // Monitor: called on the producer thread with what a receiver would hear of the over (the processed, SSB-filtered audio, 48 kHz). Must not block.
     std::function<void(const float* audio, size_t n)> monitor;
     // FM (VoiceOptions::fm): a constant carrier at peak_w (1..100 W, the FLEX-5000A datasheet's "100 Watts continuous output ... continuous duty"),
-    // on the dial (simplex), only where the band plan has FM or all modes on 10 m or 6 m (fm_band_refusal). Deviation 2500 or 5000 Hz,
-    // an optional CTCSS tone, and a 1750 Hz tone burst while burst() is true (at most 1 s per press; polled on the producer thread).
-    bool fm = false; double fm_deviation_hz = 2500, ctcss_hz = 0;
+    // on fm_tx_mhz (a repeater's input: the dial + its shift, or a split) or, when that is 0, on the dial (simplex). No band-plan or band-edge
+    // checks (user 2026-11-28: the licence is the operator's job): only that the transmit frequency is in one of the radio's bands, whose measured
+    // drive and meter calibration the over uses. Deviation 2500 or 5000 Hz, an optional CTCSS tone, and a 1750 Hz tone burst while burst() is
+    // true (at most 1 s per press; polled on the producer thread).
+    bool fm = false; double fm_deviation_hz = 2500, ctcss_hz = 0, fm_tx_mhz = 0;
+    // AM (VoiceOptions::am): full carrier, peak_w is the CARRIER power, 1..kAmMaxCarrierW (the datasheet's "25 watts AM carrier"); peaks reach about
+    // (1 + 0.95)^2 x the carrier at full modulation (95 W at 25 W). Regular audio 300-3000 Hz (~6 kHz on air) or wide 100-4500 Hz (~9 kHz).
+    // PowerSDR's AM set-up: TX DSP mode 6, the TX filter +-3000 (+-4500 wide), the TX offset 11025 and the DDS 11.025 kHz below the dial, as FM.
+    bool am = false, am_wide = false;
     std::function<bool()> burst;
 };
 struct VoiceResult { bool keyed = false, unkey_failed = false; std::string why_not, stop; double max_fwd_w = 0, seconds = 0, drive = 0, limited_to_w = 0; uint64_t underruns = 0;
                      int trims = 0; double drive_start = 0, iq_peak_db = -200;
-                     double mean_fwd_w = 0, talk_fwd_w = 0; double fm_peak_dev_hz = 0; };   // the PA meter's average over the whole over, and over the readings above 5 % of the set PEP (speech, not the pauses)   // diagnostics: ALC trims (10 % each), the starting drive, the processed I/Q peak vs the ceiling (0 dB = the set power)
+                     double mean_fwd_w = 0, talk_fwd_w = 0; double fm_peak_dev_hz = 0, tx_mhz = 0, am_peak_mod = 0; };   // the PA meter's average over the whole over, and over the readings above 5 % of the set PEP (speech, not the pauses)   // diagnostics: ALC trims (10 % each), the starting drive, the processed I/Q peak vs the ceiling (0 dB = the set power)
 
-// Why FM may not be sent at `dial_hz` with this deviation ("" = it may): the dial must be on 10 m or 6 m and both signal edges (dial +-
-// (deviation + 3 kHz), Carson's rule) in a band plan segment for FM or all modes (bandplan.h; not beacons, satellites, CW or narrow modes).
-std::string fm_band_refusal(double dial_hz, double deviation_hz);
 // The radio set-up PowerSDR writes for FM: TX DSP mode 5, the TX DSP filter +-8 kHz at 5 kHz deviation (+-4 kHz at 2.5 kHz), the TX offset 11025
 // (and the DDS 11.025 kHz below the dial, the signal generated 11.025 kHz above it: tx::kFmTxOffsetHz).
-inline constexpr uint32_t kFmDspMode = 5;
+inline constexpr uint32_t kFmDspMode = 5, kAmDspMode = 6;
+inline constexpr double kAmMaxCarrierW = 25.0, kAmDepth = 0.95;
 inline int fm_tx_filter_hz(double deviation_hz) { return deviation_hz >= 5000 ? 8000 : 4000; }
 // CW: a keyed carrier exactly ON the dial (where the receiver's CW mode listens; it makes the beat note itself). As PowerSDR does in CWU, the DDS
 // sits below the dial for the over (kCwOffsetHz) and the keyed tone is generated that far above it, through the same live ToneSource (mirror,

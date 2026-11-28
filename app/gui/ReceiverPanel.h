@@ -205,10 +205,13 @@ public:
     double toneSquelchHz() const;  void setToneSquelchHz(double hz);   // 0 = off
     double txToneHz() const;       void setTxToneHz(double hz);
     double repeaterShiftHz() const;  void setRepeaterShiftHz(double hz); // the repeater input minus its output; 0 = simplex
+    QHash<QString, double> channel_tones_;                       // per UK channel: its transmit tone (also in QSettings)
     double ctcssHeardHz() const;                                 // the CTCSS tone the receiver hears (0 = none)
     struct RepeaterChannel { QString name; double out_hz, shift_hz; };
     static const std::vector<RepeaterChannel>& ukRepeaterChannels();  // UK band plan: 10 m RH1-RH8 (-100 kHz), 6 m 50.71-50.89 (+500 kHz), the FM calling channels
-    bool selectRepeater(int index);                              // FM, dial on the output, its shift; reverse off
+    bool selectRepeater(int index);                              // FM, dial on the output, its shift, the channel's remembered transmit tone; reverse off
+    QString repeaterChannelAtDial() const;                       // the UK channel the dial (and shift) is on, "" if none
+    void rememberChannelTone();                                  // the transmit tone now set is remembered for that channel (QSettings "fireside/repeaters")
     int saveMemory(const QString& name);                // current frequency, mode and filter; returns its index
     bool recallMemory(int index);
     void deleteMemory(int index);

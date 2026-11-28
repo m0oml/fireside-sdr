@@ -115,7 +115,7 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
         if (!att_pause_) return; endAttPause();
         if (!ft_repeat_->isChecked() || !tx_ || !tx_->armed() || worker_running_ || ft_pending_ || rx_hold_ || (seq_ && seq_->active() && seq_->stage() != fireside::seq::Stage::Cq)) return;
         report(QString("Attended CQ: calling in the %1 slot now.").arg(ft_par_->currentIndex() ? "odd" : "even")); cq_->click(); });
-    voice_mode_ = new QComboBox; voice_mode_->addItems({"Auto (as the receiver)", "USB", "LSB"}); voice_mode_->setToolTip("Voice mode: Auto = as the receiver: its USB / LSB (its Auto LSB / USB picks it per band), or FM when the receiver is in FM (10 m and 6 m, with its deviation and transmit tone). Else USB above 10 MHz");
+    voice_mode_ = new QComboBox; voice_mode_->addItems({"Auto (as the receiver)", "USB", "LSB"}); voice_mode_->setToolTip("Voice mode: Auto = as the receiver: its USB / LSB (its Auto LSB / USB picks it per band), FM when the receiver is in FM (with its deviation, transmit tone and repeater shift), AM when it is in AM (the power box is then the carrier, at most 25 W). Else USB above 10 MHz");
     voice_w_ = new QDoubleSpinBox; voice_w_->setRange(1, 100); voice_w_->setDecimals(0); voice_w_->setValue(20); voice_w_->setSuffix(" W PEP"); voice_w_->setToolTip("Peak envelope power: speech peaks reach it (the processing drives them into the limiter)");
     ptt_ = new QPushButton("PTT (hold)"); ptt_->setToolTip("Hold to talk: an SSB over with the Audio tab's input and processing (time-out 3 min)");
     space_ptt_ = new QCheckBox("Space bar"); space_ptt_->setToolTip("Hold the space bar to talk (not while typing in a box)"); space_ptt_->setChecked(false);
@@ -169,7 +169,8 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
     digi_part_ = new QWidget(this); { auto* v = new QVBoxLayout(digi_part_); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(6); v->addWidget(ft_box_); }   // FT8 / FT4, or the WSPR beacon (buildWspr)
     burst_ = new QPushButton("1750"); burst_->setToolTip("FM: hold to send the 1750 Hz tone burst while you transmit (older repeaters open on it). At most 1 s per press.");
     burst_->setVisible(false); connect(burst_, &QPushButton::pressed, this, [this] { burst_down_ = true; }); connect(burst_, &QPushButton::released, this, [this] { burst_down_ = false; });
-    voice_part_ = part({row({voice_mode_, voice_w_, ptt_, burst_, space_ptt_, mic_ptt_, key_ptt_})});
+    am_wide_ = new QCheckBox("Wide audio"); am_wide_->setToolTip("AM: wide audio, 100-4500 Hz (about 9 kHz on air), as some AM nets use. Off: 300-3000 Hz (about 6 kHz)."); am_wide_->setVisible(false); connect(am_wide_, &QCheckBox::toggled, this, [this] { saveState(); });
+    voice_part_ = part({row({voice_mode_, voice_w_, ptt_, burst_, am_wide_, space_ptt_, mic_ptt_, key_ptt_})});
     { auto* vl = qobject_cast<QVBoxLayout*>(voice_part_->layout()); if (auto* hl = qobject_cast<QHBoxLayout*>(vl->itemAt(0)->layout())) hl->insertWidget(hl->count() - 1, stop3_ = new QPushButton("Stop")); stop3_->setToolTip("Unkey now"); connect(stop3_, &QPushButton::clicked, this, [this] { stop_->click(); }); }
     if (stop3_) stop3_->setObjectName("txstop");                                            // the transmit Stops: a muted red, easy to find
     buildCw();                                                                        // the CW part (TransmitCardCw.cpp)
@@ -221,9 +222,9 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
     connect(ft_msg_, &QLineEdit::editingFinished, this, [this] { saveState(); });
     connect(radio_, &RadioPanel::runningChanged, this, &TransmitCard::onRadioRunning);
     connect(rx_, &ReceiverPanel::dialChanged, this, &TransmitCard::onDial);
-    { auto fm_controls = [this] { if (burst_) burst_->setVisible(rx_->modeIndex() == 4 && voice_mode_->currentIndex() == 0); };
+    { auto fm_controls = [this] { if (burst_) burst_->setVisible(rx_->modeIndex() == 4 && voice_mode_->currentIndex() == 0); if (am_wide_) am_wide_->setVisible(rx_->modeIndex() == 2 && voice_mode_->currentIndex() == 0); };
       connect(rx_, &ReceiverPanel::modeChanged, this, fm_controls); connect(voice_mode_, &QComboBox::currentIndexChanged, this, fm_controls); fm_controls(); }
-    if (!no_settings()) { QSettings q("fireside", "transmit"); power_->setValue(q.value("tune_w", 3).toDouble()); thr_->setCurrentIndex(std::clamp(q.value("thr", 2).toInt(), 0, 6)); auto_restore_->setChecked(q.value("auto_restore", true).toBool()); mirror_->setChecked(q.value("mirror_q", true).toBool());
+    if (!no_settings()) { QSettings q("fireside", "transmit"); power_->setValue(q.value("tune_w", 3).toDouble()); thr_->setCurrentIndex(std::clamp(q.value("thr", 2).toInt(), 0, 6)); auto_restore_->setChecked(q.value("auto_restore", true).toBool()); if (am_wide_) am_wide_->setChecked(q.value("am_wide", false).toBool()); mirror_->setChecked(q.value("mirror_q", true).toBool());
                            ft_msg_->setText(q.value("ft_msg", ft_msg_->text()).toString()); cq_text_->setText(q.value("cq_text").toString()); ft_hz_->setValue(q.value("ft_hz", 1500).toInt()); ft_w_->setValue(q.value("ft_w", 5).toDouble());
                            ft_mode_->setCurrentIndex(q.value("ft_mode", 0).toInt()); ft_par_->setCurrentIndex(q.value("ft_par", 0).toInt()); auto_seq_->setChecked(q.value("auto_seq", true).toBool()); ft_clear_->setChecked(q.value("ft_clear", true).toBool()); 
                            space_ptt_->setChecked(q.value("space_ptt", false).toBool()); mic_ptt_->setChecked(q.value("mic_ptt", true).toBool()); key_ptt_->setChecked(q.value("key_ptt", false).toBool()); }
@@ -912,18 +913,23 @@ void TransmitCard::startVoice() {
     txc::VoiceOptions v; v.o.rate = simulated_ ? 48000 : txRate(); v.o.mirror_q = mirror_->isChecked(); v.o.tx_ant = txAnt(); v.peak_w = voice_w_->value(); v.chain = audio_->chainConfig(); v.max_key_s = voice_timeout_s_;
     if (monitor_ && monitor_->isChecked()) { if (!mon_feed_) mon_feed_ = new PcAudioFeed(pc_audio_, this); PcAudioFeed* f = mon_feed_; v.monitor = [f](const float* a, size_t n) { f->push(a, n); }; }
     v.lsb = voice_mode_->currentIndex() == 2 || (voice_mode_->currentIndex() == 0 && (rx_->modeIndex() == 1 || (rx_->modeIndex() != 0 && mhz < 10.0 && !(mhz > 5.2 && mhz < 5.5))));   // Auto: as the receiver
-    v.fm = voice_mode_->currentIndex() == 0 && rx_->modeIndex() == 4;                    // Auto in FM: an FM over (simplex: on the dial)
-    fm_over_ = v.fm;                                                                        // the DDS sits 11.025 kHz below the dial for it (picture and receive follow)
+    v.fm = voice_mode_->currentIndex() == 0 && rx_->modeIndex() == 4;                    // Auto in FM: an FM over (simplex on the dial, or on a repeater's input)
+    v.am = voice_mode_->currentIndex() == 0 && rx_->modeIndex() == 2;                    // Auto in AM: an AM over (before 2026-11-28 this sent SSB)
+    if (v.am) { v.lsb = false; v.am_wide = am_wide_ && am_wide_->isChecked();
+                if (v.peak_w > txc::kAmMaxCarrierW) { report(QString("AM: %1 W is above the 25 W carrier limit (FLEX-5000A datasheet): set the power to 25 W or less. The power box is the carrier in AM.").arg(v.peak_w, 0, 'f', 0));
+                                                      voice_in_.reset(); vox_over_in_.reset(); if (vin) vin->set_reading(false); return; } }
+    fm_over_ = v.fm || v.am; fm_below_hz_ = tx::kFmTxOffsetHz;   // AM too: PowerSDR's AM set-up has the same 11.025 kHz offset                                     // the DDS sits 11.025 kHz below the transmit frequency for it (picture and receive follow)
     if (v.fm) {
-        if (rx_->repeaterShiftHz() != 0 && !(rx_->reverseButton() && rx_->reverseButton()->isChecked())) {
-            report("FM: a repeater shift is set. Transmitting through a repeater (with the shift) is not in Fireside yet: set Shift to Simplex to talk on this frequency.");
-            voice_in_.reset(); vox_over_in_.reset(); if (vin) vin->set_reading(false); return;
-        }
+        // A repeater: the dial is its output, the shift takes us to its input (stage 3, 2026-11-28). Reverse: listening on the input, so simplex there.
+        const double shift = rx_->repeaterShiftHz(); const bool rev = rx_->reverseButton() && rx_->reverseButton()->isChecked();
+        if (shift != 0 && !rev) { v.fm_tx_mhz = mhz + shift / 1e6; fm_below_hz_ = -shift + tx::kFmTxOffsetHz; }
         v.lsb = false; v.fm_deviation_hz = rx_->fmDeviationBox() && rx_->fmDeviationBox()->currentIndex() == 0 ? 2500 : 5000; v.ctcss_hz = rx_->txToneHz(); burst_down_ = burst_ && burst_->isDown();
         v.burst = [this] { return burst_down_.load(); };
     }
     if (!(v.o.rate > 0)) { report("No playback rate for transmit."); voice_in_.reset(); vox_over_in_.reset(); if (vin) vin->set_reading(false); return; }
-    const QString vmode = v.fm ? QString("FM %1 kHz%2").arg(v.fm_deviation_hz / 1000, 0, 'f', 1).arg(v.ctcss_hz > 0 ? QString(", tone %1 Hz").arg(v.ctcss_hz, 0, 'f', 1) : QString()) : QString(v.lsb ? "LSB" : "USB");
+    const QString vmode = v.am ? QString("AM, %1 W carrier, %2 audio").arg(v.peak_w, 0, 'f', 0).arg(v.am_wide ? "wide" : "regular") : v.fm ? QString("FM %1 kHz%2%3").arg(v.fm_deviation_hz / 1000, 0, 'f', 1).arg(v.ctcss_hz > 0 ? QString(", tone %1 Hz").arg(v.ctcss_hz, 0, 'f', 1) : QString())
+                                     .arg(v.fm_tx_mhz > 0 ? QString(", TX %1 MHz (%2%3 kHz shift)").arg(v.fm_tx_mhz, 0, 'f', 4).arg((v.fm_tx_mhz - mhz) >= 0 ? "+" : "").arg((v.fm_tx_mhz - mhz) * 1000.0, 0, 'f', 0) : QString())
+                               : QString(v.lsb ? "LSB" : "USB");
     run(QString("Voice %1 on %2 MHz, %3 W PEP (%4%5)").arg(vmode).arg(mhz, 0, 'f', 4).arg(v.peak_w, 0, 'f', 0).arg(audio_->inputName()).arg(vin ? ", VOX" : ""), !fw_iso_duplex_running(),
         [this, mhz, v, in, vin = vin.get()](txc::TxControl& t) {
             auto r = t.voice(mhz, *in, [this, vin] { return pttActive() || (vin && vox_cur_.load() == vin && vin->on()); }, v, [this](const txc::Progress& p) { std::lock_guard<std::mutex> l(m_); last_ = p; have_last_ = true; });   // unticking VOX unkeys (vox_cur_)
@@ -936,8 +942,11 @@ void TransmitCard::startVoice() {
             if (r.unkey_failed) { unkey_failed_ = true; return QString("UNKEY FAILED: ") + QString::fromStdString(r.stop); }
             if (!r.keyed) return QString("Voice not keyed: ") + QString::fromStdString(r.why_not.empty() ? r.stop : r.why_not);
             if (r.max_fwd_w > 0.1) { last_tx_w_ = r.max_fwd_w; last_tx_t_ = QDateTime::currentSecsSinceEpoch(); }
-            if (v.fm) return QString("FM over: %1, %2 s, %3 W (set %4 W), peak %5 W, deviation peak %6 Hz%7").arg(QString::fromStdString(r.stop)).arg(r.seconds, 0, 'f', 1).arg(r.mean_fwd_w, 0, 'f', 1).arg(v.peak_w, 0, 'f', 0)
-                                 .arg(r.max_fwd_w, 0, 'f', 1).arg(r.fm_peak_dev_hz, 0, 'f', 0).arg(r.underruns > 4800 ? QString(", audio gaps %1").arg(r.underruns) : QString());
+            if (v.am) return QString("AM over: %1, %2 s, mean %3 W, peak %4 W (carrier %5 W), peak modulation %6 %").arg(QString::fromStdString(r.stop)).arg(r.seconds, 0, 'f', 1).arg(r.mean_fwd_w, 0, 'f', 1)
+                                 .arg(r.max_fwd_w, 0, 'f', 1).arg(v.peak_w, 0, 'f', 0).arg(100 * r.am_peak_mod, 0, 'f', 0);
+            if (v.fm) return QString("FM over: %1, %2 s, %3 W (set %4 W), peak %5 W, deviation peak %6 Hz%7%8").arg(QString::fromStdString(r.stop)).arg(r.seconds, 0, 'f', 1).arg(r.mean_fwd_w, 0, 'f', 1).arg(v.peak_w, 0, 'f', 0)
+                                 .arg(r.max_fwd_w, 0, 'f', 1).arg(r.fm_peak_dev_hz, 0, 'f', 0).arg(r.underruns > 4800 ? QString(", audio gaps %1").arg(r.underruns) : QString())
+                                 .arg(v.fm_tx_mhz > 0 ? QString(", sent on %1 MHz").arg(r.tx_mhz, 0, 'f', 4) : QString());
             return QString("Voice over: %1, %2 s, peak %3 W (set %4 W PEP), average %6 W (%7 W while talking)%5").arg(QString::fromStdString(r.stop)).arg(r.seconds, 0, 'f', 1).arg(r.max_fwd_w, 0, 'f', 1).arg(v.peak_w, 0, 'f', 0)
                    .arg(r.underruns > 4800 ? QString(", audio gaps %1").arg(r.underruns) : QString()).arg(r.mean_fwd_w, 0, 'f', 1).arg(r.talk_fwd_w, 0, 'f', 1)
                    + QString(". Audio peak %1 dB (0 = set power), power trims %2%3").arg(r.iq_peak_db, 0, 'f', 1).arg(r.trims)
@@ -992,8 +1001,8 @@ void TransmitCard::tick() {
     stop2_->setEnabled(stop_->isEnabled()); stop3_->setEnabled(stop_->isEnabled());
     if (status_->toolTip() != status_->text()) status_->setToolTip(status_->text());    // the line is clipped: the tooltip has all of it
     if (fm_over_ && !worker_running_) fm_over_ = false;
-    const double below = cw_over_ ? txc::kCwOffsetHz : fm_over_ ? tx::kFmTxOffsetHz : 0.0;   // where the TX DDS sits below the dial (2026-11-28: FM was drawn 11 kHz high)
-    if (!simulated_) rx_->setTransmitting(keyed && fw_iso_duplex_running(), below);
+    const double below = cw_over_ ? txc::kCwOffsetHz : fm_over_ ? fm_below_hz_ : 0.0;    // where the TX DDS sits below the dial (2026-11-28: FM was drawn 11 kHz high)
+    if (!simulated_) rx_->setTransmitting(keyed && fw_iso_duplex_running() && std::fabs(below) <= 20000, below);   // a repeater shift: far outside the receive picture (receive is muted anyway)
     { const int b = txm::band_of(rx_->dialHz()); rx_->setTxView(keyed, below, keyed && tx_ && b >= 0 ? tx_->k_for(b) : 0.0); }   // the transmit picture: what is sent, in dBm   // a CW over: the DDS 1 kHz below the dial
     rx_->setTxMute(keyed || cw_over_);                                                  // receive audio off while keyed (our own signal; it would also feed back into the mic)           // duplex: receive follows the DDS onto the dial for the over
     lamp_->setStyleSheet(keyed ? "background:#c62828;color:white;font-weight:bold;border-radius:4px;padding:2px" : "background:#3a3a3a;color:#888;border-radius:4px;padding:2px");
@@ -1043,7 +1052,7 @@ void TransmitCard::loadState() {                         // worker thread, right
 }
 void TransmitCard::saveState() {
     if (no_settings()) return;
-    QSettings q("fireside", "transmit"); q.setValue("tune_w", power_->value()); q.setValue("thr", thr_->currentIndex()); q.setValue("auto_restore", auto_restore_->isChecked()); q.setValue("mirror_q", mirror_->isChecked());
+    QSettings q("fireside", "transmit"); q.setValue("tune_w", power_->value()); q.setValue("thr", thr_->currentIndex()); q.setValue("auto_restore", auto_restore_->isChecked()); if (am_wide_) q.setValue("am_wide", am_wide_->isChecked()); q.setValue("mirror_q", mirror_->isChecked());
     q.setValue("auto_seq", auto_seq_->isChecked()); q.setValue("ft_msg", ft_msg_->text()); q.setValue("cq_text", cq_text_->text()); q.setValue("ft_hz", ft_hz_->value()); q.setValue("ft_clear", ft_clear_->isChecked()); q.setValue("ft_w", ft_w_->value()); q.setValue("ft_mode", ft_mode_->currentIndex()); q.setValue("ft_par", ft_par_->currentIndex()); q.setValue("space_ptt", space_ptt_->isChecked()); q.setValue("mic_ptt", mic_ptt_->isChecked()); q.setValue("key_ptt", key_ptt_->isChecked());
     if (!tx_ || worker_running_) return;
     QDir().mkpath(cfg_dir());

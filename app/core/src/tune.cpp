@@ -41,7 +41,10 @@ TuneResult Tuner::send_locked(double dial_hz) {
 TuneResult Tuner::set_if_offset(double hz) {
     std::lock_guard<std::mutex> l(m_);
     if (!armed_) return TuneResult::NotArmed;
-    if (!std::isfinite(hz) || hz < 0 || hz > 20000) return TuneResult::Rejected;
+    // 0..20 kHz: the receive IF shift (9 kHz), a CW over (1 kHz), FM simplex (11.025 kHz). Up to +-1.1 MHz for an FM over on a repeater's input (the
+    // shared RX1 / TX DDS sits where the transmitter needs it for the over: below the dial by shift + 11.025 kHz, or above it for a + shift).
+    if (!std::isfinite(hz) || hz < -1.1e6 || hz > 1.1e6) return TuneResult::Rejected;
+    { const std::optional<double> d = pending_ ? pending_ : last_sent_; if (d && !in_range(*d, hz)) return TuneResult::Rejected; }   // the DDS stays in the radio's range
     if (hz == cfg_.if_offset_hz) return TuneResult::Unchanged;
     cfg_.if_offset_hz = hz;
     const std::optional<double> dial = pending_ ? pending_ : last_sent_;

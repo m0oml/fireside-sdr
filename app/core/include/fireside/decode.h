@@ -29,6 +29,14 @@ struct CwOptions {
     double min_snr_ratio = 4.5;                               // peak/floor of the envelope that counts as "a signal is present"
     double min_separation = 1.85, hold_separation = 1.5;      // and it must be keyed: on and off levels this far apart (in their spreads) over 3 s; 0 = off. Stops noise and QRM printing E/T/I
     double min_separation_short = 2.6;                        // or over the last 1.2 s alone (a station that has only just started)
+    // The four below were tuned on a recorded 40 m CW contest (2026-11-28, tools/cwbench: 25 stations at 24-46 WPM; contest-like copy 47 % -> 63 %,
+    // junk tokens halved). Before: off 0.35, 4000 / dit, 1.45 letter gaps, any pulse over 15 ms.
+    double on_level = 0.50, off_level = 0.45;                 // the key goes on above floor + on_level x (peak - floor), off below floor + off_level x it
+    double bw_per_dit = 5000;                                 // adaptive bandwidth: this / dit (ms) Hz
+    double word_gap_letters = 1.35, word_gap_min_dits = 4.0;  // a gap this many letter gaps long (and at least this many dits) is a word space (contesters close up their spacing)
+    double min_pulse_dits = 0.6;                              // once the speed is known, a pulse shorter than this many dits is a noise spike, not an element (0 = only the fixed 15 ms)
+    double min_pulse_level = 0.0;                             // a pulse whose peak stays below floor + this x (peak - floor) is another, weaker station or noise: no element,
+                                                              // its time counts as gap (2026-11-28, 40 m contest: the callers between a strong station's overs printed E / I / T)
 };
 class CwDecoder : public TextDecoder {
 public:

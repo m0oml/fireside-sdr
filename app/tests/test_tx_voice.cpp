@@ -129,3 +129,32 @@ TEST(fm_tx_rejects_bad_settings) {
     CHECK(bad([](tx::FmTxConfig& c) { c.ctcss_hz = 30; })); CHECK(bad([](tx::FmTxConfig& c) { c.offset_hz = 20000; })); CHECK(bad([](tx::FmTxConfig& c) { c.amplitude = 1.5; }));
     CHECK(!bad([](tx::FmTxConfig&) {}));
 }
+TEST(am_tx_carrier_never_overmodulated_and_inside_its_bandwidth) {   // AM transmit (2026-11-28)
+    for (bool wide : {false, true}) {
+        tx::AmTxConfig c; c.offset_hz = 11025; c.audio_lo_hz = wide ? 100 : 300; c.audio_hi_hz = wide ? 4500 : 3000; tx::AmModulator m(c);
+        CHECK_NEAR(m.carrier(), 1.0 / 1.95, 1e-9);
+        std::vector<float> silent(4800, 0.0f); std::vector<tx::cf> q; m.process(silent.data(), silent.size(), q);
+        double env0 = 0; for (size_t i = 2400; i < q.size(); ++i) env0 += std::abs(q[i]); env0 /= double(q.size() - 2400);
+        CHECK_NEAR(env0, 1.0 / 1.95, 1e-3);                                                                // no audio: the carrier alone
+        std::vector<float> x(65536); uint32_t r = 7; for (size_t i = 0; i < x.size(); ++i) { const double t = double(i) / 48000; r = r * 1664525u + 1013904223u;
+            x[i] = float(5.0 * (std::sin(2 * M_PI * 600 * t) + std::sin(2 * M_PI * 1700 * t) * std::sin(2 * M_PI * 3 * t)) + 0.5 * (double(r >> 8) / double(1u << 24) - 0.5)); }   // 20 dB too hot, with noise
+        std::vector<tx::cf> iq; m.process(x.data(), x.size(), iq);
+        double emin = 9, emax = 0; for (size_t i = 4800; i < iq.size(); ++i) { const double e = std::abs(iq[i]); emin = std::min(emin, e); emax = std::max(emax, e); }
+        std::printf("  AM %s: envelope %.3f .. %.3f, peak modulation %.0f %%\n", wide ? "wide" : "regular", emin, emax, 100 * m.peak_modulation());
+        CHECK(emin > 0.02); CHECK(emax <= 1.0 + 1e-6); CHECK(m.peak_modulation() <= 0.95 + 1e-9 && m.peak_modulation() > 0.9);   // never over-modulated, never above full scale
+        const size_t N = 32768; fireside::dsp::Fft fft(N); std::vector<fireside::dsp::cf> b(N); double in = 0, out = 0;
+        for (size_t i = 0; i < N; ++i) b[i] = iq[N + i] * float(0.5 - 0.5 * std::cos(2 * M_PI * double(i) / double(N)));
+        fft.forward(b.data());
+        const double half = c.audio_hi_hz + 500;
+        for (size_t k = 0; k < N; ++k) { double f = double(k) * 48000 / double(N); if (f > 24000) f -= 48000; const double p = std::norm(b[k]); if (std::fabs(f - c.offset_hz) <= half) in += p; else out += p; }
+        const double db = 10 * std::log10(out / (in + out)); std::printf("  AM %s: %.1f dB outside +-%.0f Hz\n", wide ? "wide" : "regular", db, half); CHECK(db < -30);
+        // demodulated by envelope, a tone in the passband comes back; one below the low cut does not
+        tx::AmModulator m2(c); std::vector<float> t1 = sine(1000, 0.5, 48000); std::vector<tx::cf> a1; m2.process(t1.data(), t1.size(), a1);
+        std::vector<float> e1(a1.size()); for (size_t i = 0; i < a1.size(); ++i) e1[i] = std::abs(a1[i]);
+        CHECK_NEAR(amp_at(e1, 24000, 19200, 1000), 0.5 * 0.8 * 0.95 / 1.95, 0.02);                          // half-scale audio: 0.5 x 0.8 (headroom) x 0.95 depth, on the 1/1.95 carrier
+        tx::AmModulator m3(c); std::vector<float> t2 = sine(60, 0.5, 48000); std::vector<tx::cf> a2; m3.process(t2.data(), t2.size(), a2);
+        std::vector<float> e2(a2.size()); for (size_t i = 0; i < a2.size(); ++i) e2[i] = std::abs(a2[i]);
+        CHECK(amp_at(e2, 24000, 19200, 60) < (wide ? 0.2 : 0.02));                                             // hum below the audio band stays out (regular)
+    }
+    tx::AmTxConfig bad; bad.depth = 1.0; CHECK_THROWS(tx::AmModulator(bad), std::invalid_argument);       // 100 % is not allowed: always a carrier left
+}

@@ -33,7 +33,7 @@ struct CwDecoder::Impl {
     // envelope history for thresholds
     std::deque<float> hist; size_t hist_max; int since_thr = 0; double floor = 0, peak = 0, peak_local = 0, sep = 0; bool present = false; int miss = 0, since_on = 0;
     // keyer state
-    bool key = false; int run = 0; bool pending = false; bool pending_state = false; int pending_run = 0;
+    bool key = false; int run = 0; bool pending = false; bool pending_state = false; int pending_run = 0; double on_max = 0, ghost_ms = 0; bool prev_short = false;
     int on_len = 0, off_len = 0; std::deque<double> on_ms; double dit_ms = 60; bool dit_known = false; int pulses = 0;
     std::deque<double> intra, gaps; double letter_gap = 0;      // intra-character gaps (for the speed readout) and the longer gaps (for letter/word spacing, incl. Farnsworth)
     std::string chr; bool word_pending = false, emitted_since_space = false, space_done = true, synced = false;   // synced: a character boundary has been seen since the signal appeared
@@ -103,11 +103,12 @@ struct CwDecoder::Impl {
         }
         const bool jump = dit_known && (est < 0.7 * dit_ms || est > 1.4 * dit_ms);                   // the operator changed speed: do not average old and new
         dit_ms = dit_known && !jump ? 0.6 * dit_ms + 0.4 * est : est; dit_known = true;
+        if (jump) { gaps.clear(); letter_gap = 0; intra.clear(); }                                    // a new speed: its letter and word spacing are learnt afresh
         adapt_bandwidth();
     }
     void adapt_bandwidth() {                                  // once the speed is known, narrow the filter to what the keying needs (about 4 / dit: 100 Hz at 30 WPM, 33 Hz at 10 WPM): less noise, same pulses
         if (!o.adaptive_bandwidth) return;
-        const double want = std::clamp(4000.0 / dit_ms, 60.0, o.bandwidth_hz * 1.5);
+        const double want = std::clamp(o.bw_per_dit / dit_ms, 60.0, o.bandwidth_hz * 1.5);
         if (std::fabs(want - cur_bw) / cur_bw < 0.15) return;
         cur_bw = want; alpha = 1.0 - std::exp(-2 * kPi * (cur_bw / 2 / 0.435) / o.sample_rate);
     }
@@ -115,7 +116,7 @@ struct CwDecoder::Impl {
         if (!dit_known || intra.empty()) return dit_ms;
         std::vector<double> v(intra.begin(), intra.end()); std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end()); return 0.5 * (dit_ms + v[v.size() / 2]);
     }
-    double word_gap_ms() const { return letter_gap > 0 ? std::max(1.45 * letter_gap, 3.5 * dit_ms) : 5.0 * dit_ms; }   // between a 3-unit and a 7-unit gap
+    double word_gap_ms() const { return letter_gap > 0 ? std::max(o.word_gap_letters * letter_gap, o.word_gap_min_dits * dit_ms) : 5.0 * dit_ms; }   // between a 3-unit and a 7-unit gap
     void learn_gap(double len) {                              // gaps >= 2 dits: letter gaps (3u) and word gaps (7u); u can exceed the dit (Farnsworth)
         gaps.push_back(len); if (gaps.size() > 12) gaps.pop_front();
         std::vector<double> d(gaps.begin(), gaps.end()); std::sort(d.begin(), d.end()); double lo = d.front(), hi = d.back();
@@ -130,21 +131,30 @@ struct CwDecoder::Impl {
     void on_edge(bool now_on, int run_steps, std::string& out) {   // the state that just ended lasted run_steps
         if (!present) { chr.clear(); return; }
         const double len = ms(run_steps);
-        if (!now_on && len < 15.0) return;                      // an ON sliver shorter than a 60 WPM dit (the cut-off start of a pulse, or a noise spike) is not Morse
+        if (!now_on && len < 15.0) { ghost_ms += len; return; }  // an ON sliver (a cut-off pulse start): no element, its time is gap
+        if (!now_on && dit_known && synced && len < o.min_pulse_dits * dit_ms) {   // short for this speed: a noise spike, or the first dits after a speed-up
+            const bool counts = len >= 0.35 * dit_ms && prev_short;                                    // two short pulses in a row: a speed-up (up to ~2.8x); a lone spike is not
+            prev_short = len >= 0.35 * dit_ms;
+            if (counts) { on_ms.push_back(len); if (on_ms.size() > 10) on_ms.pop_front(); estimate_dit(); }
+            if (len < o.min_pulse_dits * dit_ms) { ghost_ms += len; return; }                         // still short at the new speed: no element, its time is gap
+        }
         if (!synced) {                                         // the first character after the signal appears is only partly heard: drop it, start at the next boundary
             if (!now_on) { on_ms.push_back(len); if (on_ms.size() > 10) on_ms.pop_front(); estimate_dit(); }
             else if (dit_known && len >= 2.0 * dit_ms) { synced = true; chr.clear(); }
             return;
         }
+        if (!now_on && o.min_pulse_level > 0 && on_max < floor + o.min_pulse_level * (peak_local - floor)) { ghost_ms += len; return; }   // a weak pulse: part of the gap
         if (!now_on) {                                         // an ON pulse just ended
+            prev_short = false;
             on_ms.push_back(len); if (on_ms.size() > 10) on_ms.pop_front(); ++pulses; estimate_dit();
             chr.push_back(len < 2.0 * dit_ms ? '.' : '-'); if (chr.size() > 8) chr.clear();
         } else {                                               // an OFF gap just ended: classify it
-            if (len < 2.0 * dit_ms) { if (len >= 15.0) { intra.push_back(len); if (intra.size() > 12) intra.pop_front(); } }
+            const double glen = len + ghost_ms; ghost_ms = 0;   // (with any weak pulses inside it)
+            if (glen < 2.0 * dit_ms) { if (glen >= 15.0) { intra.push_back(glen); if (intra.size() > 12) intra.pop_front(); } }
             else {
                 if (!chr.empty()) emit_char(out);
-                if (len >= word_gap_ms() && emitted_since_space && !space_done) { out.push_back(' '); emitted_since_space = false; space_done = true; }
-                learn_gap(len);
+                if (glen >= word_gap_ms() && emitted_since_space && !space_done) { out.push_back(' '); emitted_since_space = false; space_done = true; }
+                learn_gap(glen);
             }
         }
     }
@@ -158,13 +168,13 @@ struct CwDecoder::Impl {
         hist.push_back(float(e)); if (hist.size() > hist_max) hist.pop_front();
         if (++since_thr >= int(env_rate * 0.1)) { since_thr = 0; update_thresholds(); }
         if (!present) { key = false; run = 0; on_len = off_len = 0; pending = false; return; }
-        const double hi = floor + 0.50 * (peak_local - floor), lo = floor + 0.35 * (peak_local - floor);
+        const double hi = floor + o.on_level * (peak_local - floor), lo = floor + o.off_level * (peak_local - floor);
         const bool want = key ? e > lo : e > hi;
         // debounce: a change must persist for 3 envelope steps (6 ms) before it counts
         if (want != key) { if (!pending || pending_state != want) { pending = true; pending_state = want; pending_run = 0; } if (++pending_run >= 3) {
-                const int ended = run; const bool was = key; key = want; run = pending_run; pending = false; on_edge(key, ended - 0, out); (void)was; off_len = key ? 0 : 0; } }
+                const int ended = run; const bool was = key; key = want; run = pending_run; pending = false; on_edge(key, ended - 0, out); (void)was; off_len = key ? 0 : 0; if (key) on_max = e; } }
         else { pending = false; ++run; }
-        if (key) { ++on_len; off_len = 0; } else { ++off_len; on_len = 0; idle(out); }
+        if (key) { ++on_len; off_len = 0; on_max = std::max(on_max, e); } else { ++off_len; on_len = 0; idle(out); }
     }
     void audio(const float* x, size_t n, std::string& out) {
         for (size_t i = 0; i < n; ++i) {

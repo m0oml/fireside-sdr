@@ -112,5 +112,11 @@ TEST(tuner_if_offset_switch_resends_the_dial_at_once) {   // transmit: the DDS o
     CHECK_NEAR(as_f32(write_ops(r.bus).back().d2), 14.101, 1e-4);                                  // the DDS on the dial itself
     CHECK(r.tuner.set_if_offset(0) == TuneResult::Unchanged);
     CHECK(r.tuner.set_if_offset(9000) == TuneResult::Sent); CHECK_NEAR(as_f32(write_ops(r.bus).back().d2), 14.092, 1e-4);
-    CHECK(r.tuner.set_if_offset(50000) == TuneResult::Rejected);
+    CHECK(r.tuner.set_if_offset(111025) == TuneResult::Sent); CHECK_NEAR(as_f32(write_ops(r.bus).back().d2), 13.989975, 1e-4);   // an FM over on a repeater input 100 kHz down
+    CHECK(r.tuner.set_if_offset(-488975) == TuneResult::Sent); CHECK_NEAR(as_f32(write_ops(r.bus).back().d2), 14.589975, 1e-4);  // ... or 500 kHz up (6 m)
+    const size_t m = write_ops(r.bus).size();
+    CHECK(r.tuner.set_if_offset(1.2e6) == TuneResult::Rejected); CHECK(r.tuner.set_if_offset(-1.2e6) == TuneResult::Rejected); CHECK(r.tuner.set_if_offset(NAN) == TuneResult::Rejected);
+    CHECK_EQ(write_ops(r.bus).size(), m);                                                             // nothing written for a refused offset
+    TRig lo(c); lo.tuner.arm(); CHECK(lo.tuner.request(500000.0) == TuneResult::Sent);              // 500 kHz: an offset that would put the DDS below 0 is refused
+    CHECK(lo.tuner.set_if_offset(600000) == TuneResult::Rejected);
 }

@@ -372,6 +372,27 @@ FmModulator::FmModulator(const FmTxConfig& c)
     const std::complex<double> z = std::polar(1.0, -2 * kPi * 1000 / fs), h = (pre_b0_ + pre_b1_ * z) / (1.0 + pre_a1_ * z);
     pre_b0_ /= std::abs(h); pre_b1_ /= std::abs(h);
 }
+AmModulator::AmModulator(const AmTxConfig& c)
+    : c_(c), hp1_(Biquad::Type::HighPass, c.sample_rate, c.audio_lo_hz, 0.5412), hp2_(Biquad::Type::HighPass, c.sample_rate, c.audio_lo_hz, 1.3066),
+      lp1_(Biquad::Type::LowPass, c.sample_rate, c.audio_hi_hz, 0.5098), lp2_(Biquad::Type::LowPass, c.sample_rate, c.audio_hi_hz, 0.6013),
+      lp3_(Biquad::Type::LowPass, c.sample_rate, c.audio_hi_hz, 0.9000), lp4_(Biquad::Type::LowPass, c.sample_rate, c.audio_hi_hz, 2.5629) {
+    if (!(c.depth >= 0.1 && c.depth <= 0.95)) throw std::invalid_argument("AM depth must be 0.1..0.95 (never over-modulated)");
+    if (!(c.audio_lo_hz >= 50 && c.audio_lo_hz < c.audio_hi_hz && c.audio_hi_hz <= 5000)) throw std::invalid_argument("AM audio must be 50 <= low < high <= 5000 Hz");
+    if (!(std::fabs(c.offset_hz) + c.audio_hi_hz <= 0.45 * c.sample_rate)) throw std::invalid_argument("AM offset leaves no room below the Nyquist frequency");
+}
+void AmModulator::process(const float* audio, size_t n, std::vector<cf>& iq) {
+    const double fs = c_.sample_rate, car = carrier();
+    for (size_t i = 0; i < n; ++i) {
+        double x = hp2_.process(hp1_.process(audio[i]));
+        x = std::clamp(x, -1.0, 1.0);                                       // the modulation limiter
+        x = lp4_.process(lp3_.process(lp2_.process(lp1_.process(float(x))))); // the audio bandwidth (and the clip's harmonics)
+        x = std::clamp(0.8 * x, -1.0, 1.0);                                  // the filter's overshoot (up to ~1.2) mostly fits: the clamp only catches rare peaks
+        const double m = c_.depth * x; peak_mod_ = std::max(peak_mod_, std::fabs(m));
+        const double env = car * (1.0 + m);                                  // >= car x (1 - 0.95) > 0: never over-modulated
+        phase_ += 2 * kPi * c_.offset_hz / fs; phase_ = std::remainder(phase_, 2 * kPi);
+        iq.push_back(float(env) * cf(float(std::cos(phase_)), float(std::sin(phase_))));
+    }
+}
 void FmModulator::process(const float* audio, size_t n, std::vector<cf>& iq, bool burst) {
     const double fs = c_.sample_rate, tone_dev = c_.ctcss_hz > 0 ? c_.ctcss_level * c_.deviation_hz : 0.0, voice_dev = c_.deviation_hz - tone_dev;
     for (size_t i = 0; i < n; ++i) {

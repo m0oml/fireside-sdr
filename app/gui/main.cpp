@@ -34,6 +34,7 @@
 #include <cstring>
 #include <string>
 #include <unistd.h>
+#include "fireside/tuning.h"
 #include "fireside/decode.h"
 #include "fireside/nr2.h"
 #include "fireside/dsp.h"
@@ -333,7 +334,10 @@ int main(int argc, char** argv) {
                 r->reverseButton()->setChecked(true); step("reverse listens on the input", std::fabs(r->dialHz() - 29.52e6) < 1);
                 r->saveMemory("GB3RH"); step("memory saved while reversed is the output", std::fabs(r->memories().back().hz - 29.62e6) < 1 && r->memories().back().shift_hz == -100e3 && std::fabs(r->memories().back().tsq_hz - 77.0) < 1e-6 && r->memories().back().fm_dev == 0);
                 r->reverseButton()->setChecked(false); step("reverse off goes back", std::fabs(r->dialHz() - 29.62e6) < 1);
-                r->selectRepeater(0); step("calling channel is simplex", r->repeaterShiftHz() == 0); r->reverseButton()->setChecked(true); step("no reverse on simplex", !r->reverseButton()->isChecked() && std::fabs(r->dialHz() - 29.6e6) < 1);
+                r->rememberChannelTone(); r->setTxToneHz(0); r->selectRepeater(0); r->setTxToneHz(88.5); r->rememberChannelTone();   // RH1 keeps 77.0, the calling channel 88.5
+                r->selectRepeater(rh1); step("a channel's transmit tone is remembered", std::fabs(r->txToneHz() - 77.0) < 1e-6 && r->repeaterChannelAtDial().contains("RH1"));
+                r->selectRepeater(0); step("... and each channel has its own", std::fabs(r->txToneHz() - 88.5) < 1e-6);
+                step("calling channel is simplex", r->repeaterShiftHz() == 0); r->reverseButton()->setChecked(true); step("no reverse on simplex", !r->reverseButton()->isChecked() && std::fabs(r->dialHz() - 29.6e6) < 1);
                 r->setToneSquelchHz(0); r->setRepeaterShiftHz(0); step("recall FM memory", r->recallMemory(2) && r->modeIndex() == 4 && std::fabs(r->dialHz() - 29.62e6) < 1 && r->repeaterShiftHz() == -100e3 && std::fabs(r->toneSquelchHz() - 77.0) < 1e-6 && std::fabs(r->txToneHz() - 77.0) < 1e-6);
                 r->recallMemory(1); step("back to CW", r->modeIndex() == 3 && !r->fmDeviationBox()->isVisibleTo(r));
             }
@@ -1052,10 +1056,25 @@ int main(int argc, char** argv) {
                             tc->setPttForTests(false); for (int i = 0; i < 300 && (tc->busy() || w.simRadio()->keyed); ++i) pump(1);
                             step("FM: releasing PTT unkeys", !w.simRadio()->keyed && count(1292) == f0 + 2 && tc->statusLabel()->text().startsWith("FM over: PTT released"));
                             if (!tc->statusLabel()->text().startsWith("FM over")) std::printf("  (FM status: %s)\n", qPrintable(tc->statusLabel()->text()));
-                            int rh1 = 1; rx->selectRepeater(rh1); pump(3); const size_t f1 = count(1292);
-                            tc->setPttForTests(true); for (int i = 0; i < 40; ++i) pump(1); tc->setPttForTests(false); pump(5);
-                            step("FM: with a repeater shift set, PTT refuses and nothing keys", !w.simRadio()->keyed && count(1292) == f1 && tc->statusLabel()->text().contains("repeater shift"));
+                            int rh1 = 1; rx->selectRepeater(rh1); pump(3); const size_t f1 = count(1292); const double out = rx->dialHz(), in = out + rx->repeaterShiftHz();   // RH1: output 29.62, input 29.52
+                            tc->setPttForTests(true); for (int i = 0; i < 300 && !w.simRadio()->keyed; ++i) pump(1);
+                            step("FM via a repeater: PTT keys on its input and says so", w.simRadio()->keyed && tc->statusLabel()->text().contains(QString("TX %1 MHz").arg(in / 1e6, 0, 'f', 4))
+                                 && last_d1(1349) == fireside::freq_to_tw(in / 1e6 - 0.011025) && std::fabs(rx->dialHz() - out) < 1);   // the transmitter on the input, the dial stays on the output
+                            for (int i = 0; i < 40; ++i) pump(1); tc->setPttForTests(false); for (int i = 0; i < 300 && w.simRadio()->keyed; ++i) pump(1); pump(5);
+                            step("FM via a repeater: released, the over reports the input", !w.simRadio()->keyed && count(1292) == f1 + 2 && tc->statusLabel()->text().contains("sent on"));
                             rx->setRepeaterShiftHz(0); rx->setTxToneHz(0); rx->setModeIndex(0); rx->setDialHz(14.200e6); pump(5);
+                        }
+                        {   // AM (2026-11-28): Auto voice in AM keys an AM over (it used to send SSB) with PowerSDR's AM set-up; the Wide audio box only in AM
+                            auto last_d1 = [&](uint32_t code) { uint32_t v = 0xFFFFFFFFu; for (auto& wr : bus->writes) if ((fireside::sim::be_word(wr.second, 0) & 0x7FFFFFFFu) == code) v = fireside::sim::be_word(wr.second, 4); return v; };
+                            QCheckBox* wide = nullptr; for (auto* c : tc->voicePart()->findChildren<QCheckBox*>()) if (c->text() == "Wide audio") wide = c;
+                            step("AM: the Wide audio box is hidden outside AM", wide && !wide->isVisibleTo(tc->voicePart()));
+                            rx->setModeIndex(2); pump(3); step("AM: the Wide audio box shows in AM", wide && wide->isVisibleTo(tc->voicePart()));
+                            const size_t a0 = count(1292); tc->setPttForTests(true); for (int i = 0; i < 300 && !w.simRadio()->keyed; ++i) pump(1);
+                            step("AM: PTT keys an AM over", w.simRadio()->keyed && tc->statusLabel()->text().startsWith("Voice AM, "));
+                            step("AM: PowerSDR's AM set-up (mode 6, filter +-3000, offset 11025)", last_d1(1353) == 6u && last_d1(1352) == 11025u && last_d1(1351) == uint32_t(-3000));
+                            for (int i = 0; i < 40; ++i) pump(1); tc->setPttForTests(false); for (int i = 0; i < 300 && (tc->busy() || w.simRadio()->keyed); ++i) pump(1);
+                            step("AM: releasing PTT unkeys", !w.simRadio()->keyed && count(1292) == a0 + 2 && tc->statusLabel()->text().startsWith("AM over: PTT released"));
+                            rx->setModeIndex(0); pump(3);
                         }
                         {   // the CW key jack as voice PTT: only when ticked, only in the voice modes (in CW it is the Morse key)
                             QCheckBox* kj = nullptr; for (auto* c : w.findChildren<QCheckBox*>()) if (c->text() == "Key jack") kj = c;

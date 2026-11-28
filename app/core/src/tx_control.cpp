@@ -543,18 +543,8 @@ SendResult TxControl::send_impl(double mhz, FtPrepared&& f, tx::Parity parity, d
 }  // namespace fireside::txc
 
 namespace fireside::txc {
-std::string fm_band_refusal(double hz, double dev) {
-    const int band = txm::band_of(hz); const std::string name = band >= 0 ? txm::band_name(band) : "";
-    if (name != "10m" && name != "6m") return "FM is only sent on 10 m and 6 m";
-    for (double e : {hz - dev - 3000.0, hz, hz + dev - 0.0 + 3000.0}) {
-        if (txm::band_of(e) != band) return "the FM signal would reach outside the band";
-        const bandplan::Segment* sg = bandplan::segment_at(e);
-        if (!sg || (sg->kind != bandplan::Kind::Fm && sg->kind != bandplan::Kind::AllModes)) return std::string("the band plan has no FM here") + (sg ? std::string(" (") + sg->usage + ")" : std::string());
-    }
-    return "";
-}
 VoiceResult TxControl::voice(double mhz, IAudioIn& in, const std::function<bool()>& ptt, const VoiceOptions& v, const ProgressFn& p, const LogFn& log) {
-    if (v.fm) return voice_fm(mhz, in, ptt, v, p, log);
+    if (v.fm || v.am) return voice_fm(mhz, in, ptt, v, p, log);                           // FM and AM: the same constant set-up (PowerSDR: TX offset 11025)
     forget_prep();
     std::lock_guard<std::mutex> l(op_); VoiceResult r; Busy b(*this);
     auto no = [&](const std::string& w) { r.why_not = w; say(log, "voice refused: " + w); return r; };
@@ -634,31 +624,38 @@ VoiceResult TxControl::voice(double mhz, IAudioIn& in, const std::function<bool(
 VoiceResult TxControl::voice_fm(double mhz, IAudioIn& in, const std::function<bool()>& ptt, const VoiceOptions& v, const ProgressFn& p, const LogFn& log) {
     forget_prep();
     std::lock_guard<std::mutex> l(op_); VoiceResult r; Busy b(*this);
-    auto no = [&](const std::string& w) { r.why_not = w; say(log, "FM refused: " + w); return r; };
+    const bool am = v.am && !v.fm; const char* M = am ? "AM" : "FM";
+    auto no = [&](const std::string& w) { r.why_not = w; say(log, std::string(M) + " refused: " + w); return r; };
     if (!armed_) return no("transmit is not armed");
-    if (v.fm_deviation_hz != 2500 && v.fm_deviation_hz != 5000) return no("FM deviation must be 2.5 or 5 kHz");
-    if (auto why = fm_band_refusal(mhz * 1e6, v.fm_deviation_hz); !why.empty()) return no(why);
-    const int band = txm::band_of(mhz * 1e6);
+    if (!am && v.fm_deviation_hz != 2500 && v.fm_deviation_hz != 5000) return no("FM deviation must be 2.5 or 5 kHz");
+    if (am && !(v.peak_w >= 1 && v.peak_w <= kAmMaxCarrierW)) return no("AM carrier power must be 1..25 W");
+    const double tx_mhz = !am && v.fm_tx_mhz > 0 ? v.fm_tx_mhz : mhz; r.tx_mhz = tx_mhz;      // the repeater input (shift / split), else the dial
+    const int band = txm::band_of(tx_mhz * 1e6);
+    if (band < 0) return no("the transmit frequency is outside the radio's bands (no drive calibration there)");
     if (!(v.peak_w >= 1 && v.peak_w <= txs::kMaxWatts)) return no("FM power must be 1..100 W");
     if (!(v.max_key_s > 0 && v.max_key_s <= 600)) return no("time-out must be 1..600 s");
     if (!(v.o.rate >= 48000 && v.o.rate <= 384000)) return no("FM needs a stream rate of 48 kHz or more");
     const double k = k_for(band); if (!(k > 1000)) return no("no measured drive level on this band: press Measure drive first");
-    const double dcap = drive_cap(band); double power_w = v.peak_w, drive = std::sqrt(power_w / k);   // constant envelope at amplitude 1: drive -> power_w
+    // FM: a constant envelope at amplitude 1, drive -> power_w. AM: the envelope peak (1 + depth) is amplitude 1, so the drive gives the PEAK power;
+    // the carrier (amplitude 1 / (1 + depth)) then has v.peak_w. power_w below is the power the gate and the meter work with (FM carrier, AM peak).
+    const double pep_per_carrier = am ? (1 + kAmDepth) * (1 + kAmDepth) : 1.0;
+    const double dcap = drive_cap(band); double power_w = v.peak_w * pep_per_carrier, drive = std::sqrt(power_w / k);
     if (!(drive > 0)) return no("no usable drive for this power on this band");
     if (drive > dcap) {
-        drive = dcap; power_w = std::max(1.0, dcap * dcap * k); r.limited_to_w = power_w;
-        char m[160]; std::snprintf(m, sizeof m, "%.0f W is above this band's limit: FM at %.1f W (the drive ceiling)", v.peak_w, power_w); say(log, m);
+        drive = dcap; power_w = std::max(1.0, dcap * dcap * k); r.limited_to_w = power_w / pep_per_carrier;
+        char m[160]; std::snprintf(m, sizeof m, "%.0f W is above this band's limit: %s at %.1f W%s (the drive ceiling)", v.peak_w, M, power_w / pep_per_carrier, am ? " carrier" : ""); say(log, m);
     }
     const double drive_max = std::min(dcap, drive * 1.4);           // the closed loop may raise the drive by at most 3 dB
-    std::unique_ptr<tx::MicChain> mic; std::unique_ptr<tx::FmModulator> fm;
+    std::unique_ptr<tx::MicChain> mic; std::unique_ptr<tx::FmModulator> fm; std::unique_ptr<tx::AmModulator> amod;
     try {
         tx::MicChainConfig mc = v.chain.mic; mc.sample_rate = 48000; mic = std::make_unique<tx::MicChain>(mc);
-        tx::FmTxConfig fc; fc.sample_rate = 48000; fc.deviation_hz = v.fm_deviation_hz; fc.ctcss_hz = v.ctcss_hz; fm = std::make_unique<tx::FmModulator>(fc);
+        if (am) { tx::AmTxConfig ac; ac.sample_rate = 48000; ac.depth = kAmDepth; ac.audio_lo_hz = v.am_wide ? 100 : 300; ac.audio_hi_hz = v.am_wide ? 4500 : 3000; amod = std::make_unique<tx::AmModulator>(ac); }
+        else { tx::FmTxConfig fc; fc.sample_rate = 48000; fc.deviation_hz = v.fm_deviation_hz; fc.ctcss_hz = v.ctcss_hz; fm = std::make_unique<tx::FmModulator>(fc); }
     } catch (const std::exception& e) { return no(e.what()); }
     if (v.o.tx_ant < 1 || v.o.tx_ant > 3) return no("transmit antenna must be ANT1..ANT3");
-    if (auto why = lines_ready(mhz); !why.empty()) return no(why);
-    const int filt = fm_tx_filter_hz(v.fm_deviation_hz);
-    prepare(mhz - tx::kFmTxOffsetHz / 1e6, kFmDspMode, v.o.tx_ant, -filt, filt, int(tx::kFmTxOffsetHz));   // as PowerSDR: the DDS 11.025 kHz low, the signal that far above it
+    if (auto why = lines_ready(tx_mhz); !why.empty()) return no(why);
+    const int filt = am ? (v.am_wide ? 4500 : 3000) : fm_tx_filter_hz(v.fm_deviation_hz);
+    prepare(tx_mhz - tx::kFmTxOffsetHz / 1e6, am ? kAmDspMode : kFmDspMode, v.o.tx_ant, -filt, filt, int(tx::kFmTxOffsetHz));   // as PowerSDR: the DDS 11.025 kHz low, the signal that far above it
     txo::ToneSource src(v.o.rate, 8); src.set_tap(iq_tap()); src.set_cap(std::min(dcap, drive_max * 1.05)); src.set_target(drive / std::sqrt(2.0)); src.set_mirror(v.o.mirror_q);   // soft start 3 dB low
     src.set_correction(cal_.image_gain[size_t(band)], cal_.image_phase[size_t(band)]); src.set_live(size_t(v.o.rate * 0.06));
     std::atomic<bool> stop{false}, failed{false}, keyed_now{false}; std::string prod_err; std::atomic<double> peak_dev{0};
@@ -672,7 +669,9 @@ VoiceResult TxControl::voice_fm(double mhz, IAudioIn& in, const std::function<bo
                 bool burst = false;
                 if (keyed_now && v.burst) { bool want = false; try { want = v.burst(); } catch (...) {} if (want) { burst = burst_n < 48000; burst_n += proc.size(); } else burst_n = 0; }   // at most 1 s per press
                 if (v.monitor) { try { v.monitor(proc.data(), proc.size()); } catch (...) {} }
-                iq.clear(); fm->process(proc.data(), proc.size(), iq, burst); peak_dev = fm->peak_deviation_hz();
+                iq.clear();
+                if (amod) { amod->process(proc.data(), proc.size(), iq); peak_dev = amod->peak_modulation(); }
+                else { fm->process(proc.data(), proc.size(), iq, burst); peak_dev = fm->peak_deviation_hz(); }
                 const std::complex<float>* src_p; size_t m;
                 if (rs) { up.clear(); rs->process(iq.data(), iq.size(), up); src_p = up.data(); m = up.size(); } else { out.assign(iq.begin(), iq.end()); src_p = out.data(); m = out.size(); }
                 size_t done = 0; while (done < m && !stop) { const size_t w = src.push_live(src_p + done, m - done); done += w; if (done < m) std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
@@ -687,11 +686,11 @@ VoiceResult TxControl::voice_fm(double mhz, IAudioIn& in, const std::function<bo
     if (!ptt()) { r.stop = "PTT released before keying"; return r; }
     GateConfig gc; gc.max_key_s = v.max_key_s; gc.max_fwd_w = fwd_limit_w(power_w); gc.max_rev_w = std::max(2.0, 0.5 * power_w); gc.max_swr = 3.0;
     gc.grace_s = kOverGraceS; gc.hard_fwd_w = hard_fwd_limit_w(power_w);
-    KeyHook kh(key_hook_, tx::kFmTxOffsetHz);                                           // the DDS 11.025 kHz below the dial for the over
+    KeyHook kh(key_hook_, (mhz - tx_mhz) * 1e6 + tx::kFmTxOffsetHz);                    // the shared DDS 11.025 kHz below the transmit frequency for the over (dial - shift)
     TxGate gate(fx_, gc, clk_); gate.arm(); std::string why;
-    if (!gate.key("voice FM", gc.max_key_s, &why)) { r.unkey_failed = gate.unkey_failed(); note_stop(why); return no(why); }
+    if (!gate.key(am ? "voice AM" : "voice FM", gc.max_key_s, &why)) { r.unkey_failed = gate.unkey_failed(); note_stop(why); return no(why); }
     keyed_ = true; r.keyed = true; src.set_keyed(true); keyed_now = true; const double t0 = clk_.now(); double next_trim = t0 + 0.4, last_trim = t0; drive /= std::sqrt(2.0);
-    r.drive_start = drive; double sum_w = 0; int n_w = 0;
+    r.drive_start = drive; double sum_w = 0; int n_w = 0; bool am_full = false;
     while (gate.keyed()) {
         if (abort_) { gate.unkey("aborted"); break; }
         if (!ptt()) { gate.unkey("PTT released"); break; }
@@ -700,20 +699,29 @@ VoiceResult TxControl::voice_fm(double mhz, IAudioIn& in, const std::function<bo
         txm::Reading rd;
         try { rd = txm::read(cal_.meter, band, int(fx_.get("RDAL_OP_READ_PA_ADC", txm::kAdcFwd)), int(fx_.get("RDAL_OP_READ_PA_ADC", txm::kAdcRev))); }
         catch (const std::exception& e) { gate.unkey(std::string("meter read failed: ") + e.what()); break; }
-        r.max_fwd_w = std::max(r.max_fwd_w, rd.fwd_w); if (clk_.now() - t0 > 3.3) { sum_w += rd.fwd_w; ++n_w; }
+        r.max_fwd_w = std::max(r.max_fwd_w, rd.fwd_w); if (clk_.now() - t0 > (am ? 0.5 : 3.3)) { sum_w += rd.fwd_w; ++n_w; }   // after the soft start (AM) / the closed loop (FM)
         if (p) p({clk_.now() - t0, src.level(), rd});
         gate.report(rd); gate.tick(); if (!gate.keyed()) break;
         const double now = clk_.now();
-        if (now < t0 + 3.0) {                                                           // closed loop in the first 3 s (a constant carrier): trim towards the set power
+        if (am) {                                                                       // AM: the meter reads the speech too, so no trim up: the soft start, then the drive
+            if (!am_full && now >= t0 + 0.3) { drive *= std::sqrt(2.0); src.set_target(drive); am_full = true; }   // the drive measured on a 50 ohm load (Calibrate with a load)
+            else if (rd.fwd_w > 1.1 * power_w && now - last_trim >= 0.2) { drive *= 0.9; src.set_target(drive); last_trim = now; ++r.trims; }   // only ever down
+        } else if (now < t0 + 3.0) {                                                    // closed loop in the first 3 s (a constant carrier): trim towards the set power
             if (now >= next_trim && rd.fwd_w > 0.05) { drive = std::clamp(drive * std::clamp(std::sqrt(power_w / rd.fwd_w), 0.8, 1.25), 0.0, drive_max); src.set_target(drive); next_trim = now + 0.25; ++r.trims; }
         } else if (rd.fwd_w > 1.1 * power_w && now - last_trim >= 0.2) { drive *= 0.9; src.set_target(drive); last_trim = now; ++r.trims; }   // afterwards: only ever down
         clk_.sleep(0.02);
     }
     src.set_keyed(false); gate.ensure_unkeyed(2.0); keyed_ = false; keyed_now = false;
     r.stop = gate.last_unkey_reason(); r.unkey_failed = gate.unkey_failed(); r.seconds = clk_.now() - t0; r.drive = drive; r.underruns = src.live_underruns(); note_stop(r.stop);
-    r.mean_fwd_w = n_w ? sum_w / n_w : 0; r.talk_fwd_w = r.mean_fwd_w; r.fm_peak_dev_hz = peak_dev.load();
-    char m[240]; std::snprintf(m, sizeof m, "voice FM: %s, %.1f s, max %.1f W, mean %.1f W (set %.0f W), peak deviation %.0f Hz%s", r.stop.c_str(), r.seconds, r.max_fwd_w, r.mean_fwd_w, power_w,
-                               r.fm_peak_dev_hz, v.ctcss_hz > 0 ? (", CTCSS " + std::to_string(v.ctcss_hz).substr(0, 5) + " Hz").c_str() : ""); say(log, m);
+    r.mean_fwd_w = n_w ? sum_w / n_w : 0; r.talk_fwd_w = r.mean_fwd_w; r.fm_peak_dev_hz = am ? 0 : peak_dev.load(); r.am_peak_mod = am ? peak_dev.load() : 0;
+    if (am) {
+        char m[240]; std::snprintf(m, sizeof m, "voice AM: %s, %.1f s, max %.1f W, mean %.1f W (carrier %.0f W, peaks to %.0f W), peak modulation %.0f %%, %s audio", r.stop.c_str(), r.seconds, r.max_fwd_w,
+                                   r.mean_fwd_w, power_w / pep_per_carrier, power_w, 100 * r.am_peak_mod, v.am_wide ? "wide" : "regular"); say(log, m);
+        return r;
+    }
+    char sh[64] = ""; if (std::fabs(tx_mhz - mhz) > 1e-7) std::snprintf(sh, sizeof sh, ", TX %.4f MHz (%+.0f kHz from the dial)", tx_mhz, (tx_mhz - mhz) * 1000.0);
+    char m[300]; std::snprintf(m, sizeof m, "voice FM: %s, %.1f s, max %.1f W, mean %.1f W (set %.0f W), peak deviation %.0f Hz%s%s", r.stop.c_str(), r.seconds, r.max_fwd_w, r.mean_fwd_w, power_w,
+                               r.fm_peak_dev_hz, v.ctcss_hz > 0 ? (", CTCSS " + std::to_string(v.ctcss_hz).substr(0, 5) + " Hz").c_str() : "", sh); say(log, m);
     return r;
 }
 }  // namespace fireside::txc

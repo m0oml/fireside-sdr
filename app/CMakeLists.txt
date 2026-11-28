@@ -47,3 +47,5 @@ endif()
 
 add_executable(ft8bench tools/ft8bench.cpp)   # decoder tuning against jt9 (tools/ft8bench.py)
 target_link_libraries(ft8bench PRIVATE fireside_core)
+add_executable(cwbench tools/cwbench.cpp)     # the CW decoder on recorded band I/Q (offline)
+target_link_libraries(cwbench PRIVATE fireside_core)

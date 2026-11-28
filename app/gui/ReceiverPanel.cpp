@@ -770,15 +770,16 @@ void ReceiverPanel::buildFmControls(QVBoxLayout* col) {
     fm_tsq_ = new QComboBox; tones(fm_tsq_, "Tone squelch off"); fm_tsq_->setToolTip("Tone squelch (CTCSS decode): you only hear a signal carrying this tone, e.g. the repeater, not noise or other users. The status line shows the tone being heard. Works with the level squelch: both must open.");
     fm_ttone_ = new QComboBox; tones(fm_ttone_, "No transmit tone"); fm_ttone_->setToolTip("The CTCSS tone sent with every FM over (opens a repeater, or a station using tone squelch). Stored with the memories.");
     fm_shift_ = new QSpinBox; fm_shift_->setRange(-1000, 1000); fm_shift_->setSingleStep(100); fm_shift_->setSuffix(" kHz"); fm_shift_->setPrefix("Shift "); fm_shift_->setSpecialValueText("Simplex");
-    fm_shift_->setToolTip("Repeater shift: its input minus its output (UK: 10 m -100 kHz, 6 m +500 kHz). Used by Reverse. Transmitting through a repeater (with the shift) is not in Fireside yet: FM transmit refuses while a shift is set, except in Reverse (on the input).");
+    fm_shift_->setToolTip("Repeater shift: its input minus its output (UK: 10 m -100 kHz, 6 m +500 kHz). With a shift set, FM transmits on the input (dial + shift) and receives on the dial (the output). Reverse: listen on the input, and transmit there too (simplex).");
     fm_rpt_ = new QComboBox; fm_rpt_->addItem("Repeater channel…"); for (const auto& c : ukRepeaterChannels()) fm_rpt_->addItem(c.name);
-    fm_rpt_->setToolTip("UK band plan FM channels: tunes to the repeater output in FM and sets the shift. Set the repeater's tone yourself (it depends on the repeater).");
+    fm_rpt_->setToolTip("UK band plan FM channels: tunes to the repeater output in FM and sets the shift. Set the repeater's transmit tone once: it is remembered for that channel.");
     fm_rev_ = new QPushButton("Reverse"); fm_rev_->setCheckable(true); fm_rev_->setToolTip("Listen on the repeater input (dial + shift): hear whether you could work the other station direct. Click again to go back.");
     g->addWidget(fm_dev_, 0, 0); g->addWidget(fm_tsq_, 0, 1); g->addWidget(fm_rpt_, 1, 0, 1, 2); g->addWidget(fm_shift_, 2, 0); g->addWidget(fm_ttone_, 2, 1); g->addWidget(fm_rev_, 3, 0);
     fm_box_->setVisible(false); col->addWidget(fm_box_);
     connect(fm_dev_, &QComboBox::activated, this, [this](int i) { if (modeIndex() == 4) setFilterWidth(i == 0 ? 12000 : 15000); else settingsChanged(); });
     connect(fm_tsq_, &QComboBox::activated, this, [this](int) { settingsChanged(); });
     connect(fm_rpt_, &QComboBox::activated, this, [this](int i) { if (i > 0) selectRepeater(i - 1); QSignalBlocker b(fm_rpt_); fm_rpt_->setCurrentIndex(0); });
+    connect(fm_ttone_, &QComboBox::activated, this, [this](int) { rememberChannelTone(); });   // the tone set on a repeater channel is that channel's from now on
     connect(fm_shift_, &QSpinBox::valueChanged, this, [this](int) { leaveReverse(); });
     connect(fm_rev_, &QPushButton::toggled, this, [this](bool on) {
         if (on) { const double sh = repeaterShiftHz(); if (sh == 0) { QSignalBlocker b(fm_rev_); fm_rev_->setChecked(false); note_ = "Reverse needs a repeater shift"; updateStatus(); return; }
@@ -798,7 +799,23 @@ void ReceiverPanel::setRepeaterShiftHz(double hz) { fm_shift_->setValue(int(std:
 double ReceiverPanel::ctcssHeardHz() const { return engine_.status().ctcss_heard_hz; }
 bool ReceiverPanel::selectRepeater(int i) {
     const auto& ch = ukRepeaterChannels(); if (i < 0 || size_t(i) >= ch.size()) return false;
-    leaveReverse(); setModeIndex(4); setRepeaterShiftHz(ch[size_t(i)].shift_hz); setDialHz(ch[size_t(i)].out_hz); return true;
+    leaveReverse(); setModeIndex(4); setRepeaterShiftHz(ch[size_t(i)].shift_hz); setDialHz(ch[size_t(i)].out_hz);
+    const QString name = ch[size_t(i)].name; double tone = -1;                                // that channel's remembered transmit tone (user 2026-11-28: set by hand, remembered)
+    if (channel_tones_.contains(name)) tone = channel_tones_.value(name);
+    else if (!settings_disabled()) { QSettings q("fireside", "repeaters"); if (q.contains("tone/" + name)) tone = q.value("tone/" + name).toDouble(); }
+    if (tone >= 0) { setTxToneHz(tone); channel_tones_.insert(name, tone); note_ = tone > 0 ? QString("%1: transmit tone %2 Hz (remembered)").arg(name).arg(tone, 0, 'f', 1) : QString("%1: no transmit tone (remembered)").arg(name); updateStatus(); }
+    return true;
+}
+QString ReceiverPanel::repeaterChannelAtDial() const {                // the channel whose output the dial is on with its shift ("" = none)
+    const double d = dialHz() - (fm_rev_ && fm_rev_->isChecked() ? rev_shift_hz_ : 0.0);
+    for (const auto& c : ukRepeaterChannels()) if (std::fabs(c.out_hz - d) < 50 && std::fabs(c.shift_hz - repeaterShiftHz()) < 1) return c.name;
+    return QString();
+}
+void ReceiverPanel::rememberChannelTone() {
+    const QString name = repeaterChannelAtDial(); if (name.isEmpty()) return;
+    channel_tones_.insert(name, txToneHz());
+    if (!settings_disabled()) QSettings("fireside", "repeaters").setValue("tone/" + name, txToneHz());
+    note_ = QString("%1: transmit tone %2 remembered for this channel").arg(name, txToneHz() > 0 ? QString("%1 Hz").arg(txToneHz(), 0, 'f', 1) : QString("none")); updateStatus();
 }
 ReceiverPanel::Memory ReceiverPanel::currentMemory(const QString& name) const {
     Memory m{name, dialHz(), modeIndex(), filter_width_, filter_low_};

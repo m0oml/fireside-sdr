@@ -1196,11 +1196,23 @@ TEST(cw_key_watcher_slow_read_leaves_the_lock_free_for_others) {    // READ_PTT 
 }
 
 // ---------------------------------------------------------------- FM transmit (simplex) on the simulated radio
-TEST(fm_band_check_allows_only_the_fm_and_all_mode_segments_of_10m_and_6m) {
-    for (double hz : {29.600e6, 29.620e6, 29.690e6, 29.150e6, 28.500e6, 51.510e6, 50.750e6, 51.300e6}) { const auto why = txc::fm_band_refusal(hz, 2500); if (!why.empty()) std::printf("  %.3f: %s\n", hz / 1e6, why.c_str()); CHECK(why.empty()); }
-    for (double hz : {14.200e6, 7.100e6, 29.400e6, 29.515e6, 50.450e6, 50.310e6, 50.050e6, 28.050e6, 29.698e6}) CHECK(!txc::fm_band_refusal(hz, 2500).empty());   // HF, satellites, guard, beacons, narrow, CW, past the top
-    CHECK(txc::fm_band_refusal(29.694e6, 2500).empty()); CHECK(!txc::fm_band_refusal(29.694e6, 5000).empty()); CHECK(!txc::fm_band_refusal(29.695e6, 2500).empty());   // edges: dial +- (deviation + 3 kHz) must stay below 29.7
-    CHECK_EQ(txc::fm_tx_filter_hz(2500), 4000); CHECK_EQ(txc::fm_tx_filter_hz(5000), 8000);
+TEST(fm_tx_filter_follows_the_deviation) { CHECK_EQ(txc::fm_tx_filter_hz(2500), 4000); CHECK_EQ(txc::fm_tx_filter_hz(5000), 8000); }
+TEST(fm_over_on_a_repeater_input_transmits_on_the_shifted_frequency_and_moves_the_shared_dds_there) {   // stage 3, 2026-11-28
+    if (backup_image().empty()) return;
+    for (auto [dial, shift_khz] : {std::pair<double, double>{29.66, -100.0}, std::pair<double, double>{50.75, +500.0}}) {
+        const double tx = dial + shift_khz / 1000.0; const int band = txm::band_of(tx * 1e6);
+        TxRig r; r.sim.band = band; r.tx->set_k(band, 11150); r.tx->arm(backup_image(), backup_image());
+        std::vector<double> below; r.tx->set_key_hook([&](bool k, double b) { if (k) below.push_back(b); });
+        FakeMic mic; const auto t0 = std::chrono::steady_clock::now();
+        txc::VoiceOptions v; v.fm = true; v.fm_deviation_hz = 2500; v.ctcss_hz = 71.9; v.peak_w = 10; v.fm_tx_mhz = tx;
+        std::vector<std::string> said;
+        auto res = r.tx->voice(dial, mic, [&] { return std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1500); }, v, {}, [&](const std::string& m) { said.push_back(m); });
+        if (!res.keyed) std::printf("  FM shift refused: %s\n", res.why_not.c_str());
+        CHECK(res.keyed); CHECK(!r.sim.keyed); CHECK_NEAR(res.tx_mhz, tx, 1e-9);
+        CHECK_EQ(sent(r, "RDAL_OP_SET_TX_FREQ_TW").back().d1, freq_to_tw(tx - 0.011025));                // the transmitter on the repeater's input
+        CHECK_EQ(below.size(), size_t(1)); CHECK_NEAR(below.empty() ? 0.0 : below[0], -shift_khz * 1000.0 + 11025.0, 1e-6);   // the shared DDS goes with it
+        bool logged = false; for (auto& m : said) logged = logged || m.find("TX " + std::to_string(tx).substr(0, 7)) != std::string::npos; CHECK(logged);
+    }
 }
 TEST(fm_over_writes_powersdrs_fm_setup_holds_the_set_power_and_ptt_unkeys) {
     if (backup_image().empty()) return;
@@ -1241,8 +1253,8 @@ TEST(fm_refusals_time_out_and_the_1750_burst_lasts_at_most_a_second) {
     { TxRig r; r.sim.band = b10; r.tx->set_k(b10, 11150); FakeMic mic; txc::VoiceOptions v; v.fm = true; v.peak_w = 10;
       CHECK(r.tx->voice(29.6, mic, [] { return true; }, v).why_not.find("not armed") != std::string::npos);
       r.tx->arm(backup_image(), backup_image()); r.tx->set_k(b10, 11150);
-      CHECK(r.tx->voice(14.2, mic, [] { return true; }, v).why_not.find("10 m and 6 m") != std::string::npos);
-      CHECK(r.tx->voice(29.4, mic, [] { return true; }, v).why_not.find("band plan") != std::string::npos);
+      CHECK(r.tx->voice(9.6, mic, [] { return true; }, v).why_not.find("outside the radio's bands") != std::string::npos);   // no band plan checks any more (user 2026-11-28): only the radio's bands
+      v.fm_tx_mhz = 30.5; CHECK(r.tx->voice(29.6, mic, [] { return true; }, v).why_not.find("outside the radio's bands") != std::string::npos); v.fm_tx_mhz = 0;
       v.peak_w = 101; CHECK(r.tx->voice(29.6, mic, [] { return true; }, v).why_not.find("1..100 W") != std::string::npos); v.peak_w = 10;
       v.fm_deviation_hz = 3000; CHECK(!r.tx->voice(29.6, mic, [] { return true; }, v).keyed); v.fm_deviation_hz = 2500;
       v.ctcss_hz = 20; CHECK(!r.tx->voice(29.6, mic, [] { return true; }, v).keyed); v.ctcss_hz = 0;
@@ -1279,4 +1291,37 @@ TEST(tx_control_bridge_null_burst_keys_one_short_carrier_and_reports_the_reflect
     r.sim.rev_frac = 0.6; auto t = r.tx->bridge_burst(28.1, 20, 2, 3.0, o);                            // a bad load: the gate trips, nothing more is sent
     CHECK(!t.ok); CHECK(!r.sim.keyed); CHECK(t.stop.find("reflected") != std::string::npos || t.stop.find("SWR") != std::string::npos);
     CHECK_NEAR(txc::rev_millivolts(4096), 2500.0, 1e-9); CHECK_NEAR(txc::rev_millivolts(16.384), 10.0, 1e-9);
+}
+TEST(am_over_writes_powersdrs_am_setup_keeps_the_carrier_and_stays_within_25_w) {   // AM transmit (2026-11-28)
+    if (backup_image().empty()) return;
+    for (bool wide : {false, true}) {
+        const int b80 = txm::band_of(3.7e6);
+        TxRig r; std::vector<std::complex<double>> iq; std::vector<std::pair<double, size_t>> marks; r.sim.band = b80;
+        r.tx = std::make_unique<txc::TxControl>(r.fx, [&](double) { return std::unique_ptr<IPcmOut>(new CapPcm(&r.sim.level, 48000, &iq, &marks, [] { return wall_utc(); })); }, atu::real_clock());
+        r.tx->set_k(b80, 11150); r.tx->arm(backup_image(), backup_image());
+        std::vector<double> below; r.tx->set_key_hook([&](bool k, double b) { if (k) below.push_back(b); });
+        FakeMic mic; const auto t0 = std::chrono::steady_clock::now();
+        txc::VoiceOptions v; v.am = true; v.am_wide = wide; v.peak_w = 10;
+        v.peak_w = 26; CHECK(r.tx->voice(3.7, mic, [] { return true; }, v).why_not.find("1..25 W") != std::string::npos); CHECK(!r.sim.keyed); v.peak_w = 10;
+        auto res = r.tx->voice(3.7, mic, [&] { return std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(2500); }, v);
+        if (!res.keyed) std::printf("  AM refused: %s\n", res.why_not.c_str());
+        CHECK(res.keyed); CHECK(!r.sim.keyed); CHECK(res.stop.find("PTT released") != std::string::npos);
+        CHECK_EQ(sent(r, "RDAL_OP_SET_TX_DSP_MODE").back().d1, 6u);                                      // PowerSDR's AM set-up
+        const int f = wide ? 4500 : 3000;
+        CHECK_EQ(sent(r, "RDAL_OP_SET_TX_DSP_FILTER").back().d1, uint32_t(-f)); CHECK_EQ(sent(r, "RDAL_OP_SET_TX_DSP_FILTER").back().d2, uint32_t(f));
+        CHECK_EQ(sent(r, "RDAL_OP_SET_TX_OFFSET").back().d1, 11025u); CHECK_EQ(sent(r, "RDAL_OP_SET_TX_FREQ_TW").back().d1, freq_to_tw(3.7 - 0.011025));
+        CHECK_EQ(below.size(), size_t(1)); CHECK_NEAR(below.empty() ? 0.0 : below[0], 11025.0, 1e-9);
+        const double pep = 10 * 1.95 * 1.95;
+        std::printf("  AM %s: mean %.1f W, max %.1f W (carrier 10 W, PEP %.0f W), peak modulation %.0f %%\n", wide ? "wide" : "regular", res.mean_fwd_w, res.max_fwd_w, pep, 100 * res.am_peak_mod);
+        CHECK(res.max_fwd_w <= 1.15 * pep); CHECK(res.mean_fwd_w > 8.0 && res.mean_fwd_w < 0.8 * pep); CHECK(res.am_peak_mod > 0.1 && res.am_peak_mod <= 0.95 + 1e-9);
+        // what went out: a carrier 11.025 kHz above the DDS (= on the dial) that never goes to zero
+        std::vector<std::complex<double>> x; for (size_t i = iq.size() - 48000; i < iq.size() - 4800; ++i) x.push_back(std::conj(iq[i]));   // undo the mirror
+        std::complex<double> c(0, 0); for (size_t i = 0; i < x.size(); ++i) c += x[i] * std::polar(1.0, -2 * M_PI * 11025.0 * double(i) / 48000);
+        double emin = 9; for (auto& z : x) emin = std::min(emin, std::abs(z));
+        CHECK(std::abs(c) / double(x.size()) > 0.0); CHECK(emin > 0.0);                                    // the carrier is there, the envelope never reaches zero
+        // the next SSB over is back to the SSB set-up
+        r.tx->set_k(5, 11150); r.sim.band = 5; const auto t1 = std::chrono::steady_clock::now(); txc::VoiceOptions s; s.peak_w = 5;
+        auto ssb = r.tx->voice(14.20, mic, [&] { return std::chrono::steady_clock::now() - t1 < std::chrono::milliseconds(600); }, s);
+        CHECK(ssb.keyed); CHECK_EQ(sent(r, "RDAL_OP_SET_TX_DSP_MODE").back().d1, 1u); CHECK_EQ(sent(r, "RDAL_OP_SET_TX_OFFSET").back().d1, 0u);
+    }
 }

@@ -195,6 +195,23 @@ public:
 private:
     FmTxConfig c_; Biquad hp1_, hp2_, lp1_, lp2_; double pre_b0_ = 1, pre_b1_ = 0, pre_a1_ = 0, pre_x1_ = 0, pre_y1_ = 0; double phase_ = 0, tone_ph_ = 0, burst_ph_ = 0, peak_dev_ = 0;
 };
+// ---- AM ---------------------------------------------------------------------------------------------------------------------------
+// Double-sideband AM with full carrier (user 2026-11-28; the FLEX-5000A datasheet: "25 watts AM carrier"). As PowerSDR, the carrier sits offset_hz
+// above the DDS. Audio: high-pass at audio_lo_hz, a hard clip at +-1, low-pass at audio_hi_hz (regular 300-3000 Hz: ~6 kHz on air; wide 100-4500 Hz:
+// ~9 kHz), clamp. Envelope = carrier x (1 + depth x audio): depth <= 0.95, so it never reaches zero (no over-modulation, no splatter from it).
+// Scaled so the envelope peak (1 + depth) is 1: the carrier is 1 / (1 + depth) of full scale.
+struct AmTxConfig { double sample_rate = 48000, offset_hz = 0, audio_lo_hz = 300, audio_hi_hz = 3000, depth = 0.95; };
+class AmModulator {
+public:
+    explicit AmModulator(const AmTxConfig& c);    // throws std::invalid_argument (depth 0.1..0.95, audio 50 <= lo < hi <= 5000 Hz, offset + hi within 0.45 x rate)
+    void process(const float* audio, size_t n, std::vector<cf>& iq);   // appends n samples
+    double carrier() const { return 1.0 / (1.0 + c_.depth); }          // the unmodulated carrier's amplitude (full scale = the envelope peak)
+    double peak_modulation() const { return peak_mod_; }                // the largest |depth x audio| so far (0..depth)
+    const AmTxConfig& config() const { return c_; }
+private:
+    AmTxConfig c_; Biquad hp1_, hp2_, lp1_, lp2_, lp3_, lp4_; double phase_ = 0, peak_mod_ = 0;   // low-pass: 8th-order Butterworth (the clip's harmonics)
+};
+
 // The two-sided bandwidth of an FM signal by Carson's rule: 2 x (deviation + highest audio frequency).
 inline double carson_bandwidth_hz(double deviation_hz, double audio_hz = 3000) { return 2 * (deviation_hz + audio_hz); }
 

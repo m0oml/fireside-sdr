@@ -1,34 +1,28 @@
 # fireside: native Linux app for the FLEX-5000 (C++17 / Qt 6)
 
-**Status 2026-11-20: receive and transmit both work on the real FLEX-5000A** (FireWire card; receive on air since 2026-11-17, first FT8 CQ answered 2026-11-19). Built with
-`-Wall -Wextra -Wpedantic -Wshadow` (a few style warnings remain, mostly misleading-indentation on dense one-liners), with C++ and Python unit tests and GUI smoke tests under CTest. **Transmit happens only when you press a transmit button, through the transmit gate; read the "Transmitting" section of the top-level README first.**
+Developer reference: features and architecture. **To use the app, read [USER-GUIDE.md](USER-GUIDE.md).** Transmit happens only through the transmit gate
+(`core/include/fireside/tx_gate.h`); read the "Transmitting" section of the top-level README first.
+
+Built with `-Wall -Wextra -Wpedantic -Wshadow`, with C++ and Python unit tests and GUI smoke tests (simulated radio, offscreen) under CTest. No test opens a real radio.
+Some sections below are dated: they record when a part was built, and later sections or the user guide take precedence where they differ.
 
 ## Daily use (the short version)
-1. Start `build/gui/fireside`. On the Radio screen press **48 / 96 / 192** (kHz of band): it asks "Start the radio?" once (receive only; this also allows writes for that session), then connects,
-   starts the radio, opens the live stream at that rate and starts receiving. **Stop radio** (same card) puts the radio in standby and closes the stream. Changing the rate on a running
-   radio only restarts the stream (about a second); the radio keeps its tuning and preamp. 192 kHz is the direct FireWire stream described below; audio is always 48 kHz and plays on the PC.
-2. The Device tab is only for changing something: device, byte order and antenna are remembered (never "Allow writes": every new window starts with writes off). It also has Connect/Identify,
-   a **Start receiving** button (same as the rate buttons, at the remembered rate) and **ALSA capture...** (the old 48 kHz capture, only needed for audio out of the radio's own jacks).
-3. Tune by wheel (towards you = up) or click on the spectrum or waterfall; **Ctrl+wheel** or the Zoom buttons (Ctrl+= / Ctrl+- / Ctrl+0) zoom both displays about the mouse. A red **tuning line** marks
-   the dial on both; the shaded passband too. The spectrum's passband edges are dragged by their small triangles along the bottom; a click anywhere else in the trace (and anywhere on the waterfall) tunes.
-4. Decoder card: FT8 / FT4 / CW / PSK31 / RTTY. The **my call** box (empty: the Log tab's Wavelog station) enables a-priori decoding of weak messages to you (shown with `a2`).
-5. **Antennas tab**: pick the receive antenna per band (ANT1/ANT2/ANT3/RX1 IN; "Default" follows the default box; long/medium wave and 160-6 m rows). While the radio runs, moving the dial into
-   another band switches the RX antenna (one reviewed write, `core/src/rxant.cpp`: SET_RX1_ANT 1..4 only, idempotent: a dial that stays in a band never writes); the start-up uses the band's antenna. The
-   status line shows `RX ANT2`. Everything is remembered (`~/.config/fireside/antennas.conf`); the Device tab's old antenna box is hidden.
-6. **Grab / Rec** (Source card, Radio screen, next to the 48/96/192 buttons): the receiver keeps the last minute of the live stream (band I/Q, raw as the radio sends it) and of the audio in
-   memory all the time, so when you hear something press **Grab 30 s** (Ctrl+G) AFTER the fact and it saves the last 30 s (I/Q + audio, `~/fireside-sdr/recordings/grabs/`). **Rec** (Ctrl+Shift+R) starts/stops
-   a normal recording that begins with the last 5 s. `...` = options (replay length 15-180 s, grab length, pre-roll, I/Q and/or audio, label, folder, files saved this session, open one in the receiver).
-   Files: `<UTC date_time>_<kHz>kHz_<mode>[_label]_iq.wav` (32-bit stereo, same format as `firesidecapture --stream`) and `_audio.wav` (16-bit mono 48 kHz), each with a `.txt` note (dial, mirror, IF offset, and `utc` / `start_utc` = when the last / first sample was taken, to the millisecond: `tools/compare_ft8.py` uses it to align FT8/FT4 slots by itself);
-   opening an I/Q file with **Open file...** applies those notes (also for the `firesidecapture` notes in `recordings/live`), so a grab replays correctly with one click. Core: `core/src/recorder.cpp`
-   (writes on a background thread; the receive thread only copies), engine taps `RxEngine::set_taps`.
-7. AM mode has an **AM detector** box: Sync AM (default), lower or upper sideband only, or the plain envelope detector.
+1. Start `build/gui/fireside` and press **48 / 96 / 192** (kHz of band) on the Source card: it connects, starts the radio (receive only; this allows radio writes for
+   that window), opens the direct FireWire stream and receives. Another rate while running switches the stream only (about a second; refused while transmitting).
+   **Stop radio** is on the Device tab. Audio is always 48 kHz and plays on the PC.
+2. Tune by wheel, click on the spectrum or waterfall, or the digit display; **Ctrl+wheel** zooms about the mouse. Drag the passband edges by their triangles.
+3. The **Voice / CW / Digi** switch picks the screen: voice modes and the voice transmit strip; CW with the Morse decoder and Send CW; or FT8 / FT4 / PSK31 / RTTY / WSPR with
+   the decoder, queue, QSO pane and send card.
+4. **Antennas tab:** receive (ANT1/2/3, RX1 IN or Last) and transmit antenna (ANT1/2/3 or Last) per band; switched when the dial enters a band (`core/src/rxant.cpp`,
+   one idempotent write), remembered in `~/.config/fireside/antennas.conf`. Also the rear TX outputs as band switches.
+5. **Grab 30 s** (Ctrl+G) saves the last 30 s of I/Q and audio after the fact; **Rec** (Ctrl+Shift+R) records with 5 s of pre-roll. Files go to `~/fireside/recordings/grabs`
+   as `<UTC>_<kHz>kHz_<mode>[_label]_iq.wav` / `_audio.wav`, each with a `.txt` note (dial, mirror, IF offset, start and end UTC) that **Open file...** applies
+   (core: `core/src/recorder.cpp`, written on a background thread).
 
 ## What is verified on the real radio
-- Receive on ANT1 with the preamp (Preamp button), 9 kHz IF offset (DDS 9 kHz below the dial), mirrored I/Q; AM, SSB, CW, FT8, FT4 heard and decoded.
-- Direct FireWire stream at 48, 96 and 192 kHz (see the section below), 0 xruns, the window keeps up at 192 kHz.
-- FT8 against WSJT-X 3.3.0 (jt9) on two 10 minute 40 m captures: 94 % of jt9's decodes, DT within 0.01 s, SNR within 0.5 dB, about 0.1 % likely false. FT4 checked on one contest sample and one live slot.
-  Details: `analysis/ft8-vs-wsjtx-2026-11-17.md`, `analysis/ft8-vs-wsjtx-2026-11-18.md`.
-- Output channels ch4 / ch5 (external speaker right / left). Not tested: ch2/3 (headphones), ch6 (RCA), ch7 (internal speaker); SWR / PA / transmit anything.
+See the user guide's "What has been used on the air" for the current list. In short: receive at 48/96/192 kHz (0 xruns), every receive mode and decoder, FT8 and FT4 QSOs,
+CW with a paddle, SSB and simplex FM voice, ATU tunes on ANT1-ANT3, and Calibrate with a load on 160-6 m. FT8 against WSJT-X 3.3.0 (jt9) on two 10-minute 40 m captures:
+94 % of jt9's decodes, DT within 0.01 s, SNR within 0.5 dB (`analysis/ft8-vs-wsjtx-2026-11-17.md`, `-18.md`).
 
 ## Decoders (core/src/decode_*.cpp, ft8_osd.cpp, ft8_demod.cpp)
 FT8 pipeline per 15 s slot: ft8_lib candidates + belief propagation; up to 3 passes with **signal subtraction** (decoded signals are rebuilt, fitted and removed); **BP + OSD** fallback (after WSJT-X);

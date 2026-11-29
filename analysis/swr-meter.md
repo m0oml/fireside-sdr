@@ -28,3 +28,26 @@ The gate still trips on OUR SWR at 3.0, so higher power through this antenna can
 antenna first. Option discussed, NOT done (it relaxes a safety limit; needs the user's OK): on ANT1 through the ATU, trip on the tuner's
 own SWR (polled every 0.5 s during overs) at 3.0, keep our meter as a backstop on reflected watts (e.g. > 25 % of the set power), show both
 SWRs (ours labelled "PA bridge"); ANT2 / ANT3 unchanged. Re-measure with the new antenna first (Tune, then Test tone 3 / 8 / 15 W).
+
+## Into a load (2026-11-28)
+**Calibrate with a load**, ANT3, into a Bird Tenuline 8343-200 (20 dB, 150 W, output open), at about 15 W after a tune. The tuner sees a match on
+every band, and our PA bridge still reads high, by a different amount on each band:
+
+| Band  | Our SWR | Tuner SWR |
+|-------|---------|-----------|
+| 160 m | 1.42    | 1.19      |
+| 80 m  | 1.42    | 1.29      |
+| 60 m  | 1.44    | 1.28      |
+| 40 m  | 1.93    | 1.16      |
+| 30 m  | 1.71    | 1.26      |
+| 20 m  | 1.54    | 1.00      |
+| 17 m  | 2.12    | 1.20      |
+| 15 m  | 2.39    | 1.22      |
+| 12 m  | 1.58    | 1.20      |
+| 10 m  | 2.95    | 1.00      |
+| 6 m   | 1.38    | 1.32      |
+
+So the high reading is the bridge, not the antenna. The results are stored (`~/.config/fireside/load-calibration.txt`). One use so far: the Tune check
+that accepts the saved ATU setting compares our SWR with that band's on-load reading + 0.4. They do not change the displayed SWR or the trip.
+The factory fix is the **Null Bridge** adjustment (trimmer C45 on the PA board, 28.1 MHz at about 50 W into a load, reflected detector under 10 mV);
+`firesidekey bridge-null` runs it as 3 s bursts and prints the millivolts, so it can be done without watching the screen. Not done yet.

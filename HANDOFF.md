@@ -2,16 +2,18 @@
 
 Start Claude Code in the repository root (project memory is keyed to that directory). Read this file, then `NOTES.md` ("Where things stand"), then the doc for whatever you work on.
 
-## State in one paragraph (2026-11-19)
+## State in one paragraph (2026-11-29)
 A native Linux Qt6/C++17 **transceiver** for the user's own FLEX-5000A, running on the real radio over FireWire (TI XIO2213B card, `/dev/fw0` local node, `/dev/fw1` radio).
 Receive: reviewed start-up, own isochronous I/Q stream at 48/96/192 kHz, spectrum/waterfall, USB/LSB/AM (sync)/CW/FM, FT8 (94 % of WSJT-X), FT4 (deep stage), CW and PSK31
 (noise-gated, tuned on a real CWT recording), RTTY, Wavelog logging. **Transmit works on the air (2026-11-19):** PA bias from the EEPROM, ATU tune + per-band ATU memory (relays back
 without RF), power/SWR meters from the EEPROM calibration, closed-loop power, TX image correction, FT8/FT4 send from the Radio screen. First FT8 CQ (5 W, 20 m) was answered
-by DK0ULR. Full story: `analysis/transmit-stage2.md`; GUI: app/README.md "Radio transmit on the Radio screen".
+by DK0ULR. Since then: FT8/FT4 QSOs with auto-sequence and Wavelog logging, CW (paddle) and SSB / simplex FM voice on the air; built but not yet on the air:
+AM, FM through repeaters, the WSPR beacon, CAT keying by other programs. Full story: `analysis/transmit-stage2.md`; current status: `app/USER-GUIDE.md`
+"What has been used on the air"; GUI: app/README.md "Radio transmit on the Radio screen".
 
 ## Map
-- `app/` C++17/Qt 6: `cmake -S app -B build -G Ninja && cmake --build build && ctest --test-dir build` (24 CTest groups, ~8 min). `app/README.md` is the feature and architecture reference (start at "Daily use").
-- `tools/` Python reference implementation (`firesidectl-cli`, `hardware-day`) and its tests: `python3 -m unittest discover -s tools/tests` (107 tests). `tools/compare_ft8.py`, `tools/ft8bench.py`: decoder comparison against WSJT-X's jt9.
+- `app/` C++17/Qt 6: `cmake -S app -B build -G Ninja && cmake --build build && ctest --test-dir build` (24 CTest groups; the GUI radio smoke test alone takes about 11 min). `app/README.md` is the feature and architecture reference (start at "Daily use").
+- `tools/` Python reference implementation (`firesidectl-cli`, `hardware-day`) and its tests: `python3 -m unittest discover -s tools/tests` (about 140 tests). `tools/compare_ft8.py`, `tools/ft8bench.py`: decoder comparison against WSJT-X's jt9.
 - `analysis/` findings: `audio-stream-layout.md` (radio streams, direct-stream spike and results), `ft8-vs-wsjtx-*.md` (decoder numbers), `startup-review.md` (the safety review of every write), `opcode-reference.md`.
 - `system/` udev rules (radio node AND the controller's local node, group `audio`), WirePlumber rule (PipeWire leaves the radio's sound card alone), `setup-system.sh`, `fireside-system-check.sh`.
 - `NOTES.md` running log, newest first at the top | `UPSTREAM.md` pins of the ignored `upstream/` clones (PowerSDR source, read-only reference) | `NOTICE` credits (PowerSDR, ft8_lib, WSJT-X, KISS FFT, snd-dice).

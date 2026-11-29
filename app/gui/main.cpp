@@ -307,6 +307,30 @@ int main(int argc, char** argv) {
         { auto* at = w.antennas(); at->bandBox(4)->setCurrentIndex(2); at->bandBox(6)->setCurrentIndex(4); at->bandBox(1)->setCurrentIndex(3); at->onDial(7.074e6); tabs->setCurrentWidget(at); QApplication::processEvents(); w.grab().save(QString(argv[2]) + "_antennas.png"); }
         return 0;
     }
+    if (argc > 4 && !std::strcmp(argv[1], "--screenshot-readme")) {        // README pictures from real recordings, rendered offscreen: argv[2] = output folder, argv[3] = FT8 I/Q recording (192 kHz), argv[4] = CW I/Q recording (192 kHz), argv[5] = optional CW dial in MHz
+        const QString out = QString::fromUtf8(argv[2]); QDir().mkpath(out);
+        auto pause = [](int ms) { QEventLoop l; QTimer::singleShot(ms, &l, &QEventLoop::quit); l.exec(); };
+        auto shoot = [&](const char* name, const QString& file, double rate, int dec, double seconds, auto setup) {
+            MainWindow w(false, false, true); w.resize(1500, 950); w.show(); auto* r = w.receiver();
+            if (!r->loadFile(file)) { std::fprintf(stderr, "cannot open %s\n", qPrintable(file)); return false; }
+            r->setPlaying(false); setup(r); QApplication::processEvents();
+            const size_t step = static_cast<size_t>(rate / 10);   // advance() counts source samples at the file's rate: 0.1 s per step
+            double preroll = 0;                                    // a recording's decoder takes the file start as a slot start: skip to the next real 15 s boundary (start_utc in the .txt note)
+            if (dec >= 4) { QFile note(QString(file).replace(".wav", ".txt")); if (note.open(QIODevice::ReadOnly)) { const QString t = QString::fromUtf8(note.readAll()); const int k = t.indexOf("start_utc=");
+                if (k >= 0) { const double sec = t.mid(k + 10 + 17, 6).toDouble(); preroll = std::fmod(15.0 - std::fmod(sec, 15.0), 15.0); } } }
+            for (int i = 0; i < int(preroll * 10); ++i) r->advance(step);
+            r->setDecoderIndex(dec); QApplication::processEvents();
+            for (int i = 0; i < int(seconds * 10); ++i) { r->advance(step); if (i % 20 == 0) QApplication::processEvents(); }
+            for (int i = 0; i < 100 && r->decodedText().trimmed().isEmpty(); ++i) { pause(100); r->advance(step / 10); }
+            pause(500); QApplication::processEvents(); w.grab().save(out + "/" + name + ".png"); return true;
+        };
+        bool ok = shoot("ft8", QString::fromUtf8(argv[3]), 192000, 4, 31, [](ReceiverPanel*) {});
+        const double cw_dial = argc > 5 ? std::atof(argv[5]) * 1e6 : 0;
+        ok = shoot("cw", QString::fromUtf8(argv[4]), 192000, 1, 100, [&](ReceiverPanel* r) { if (cw_dial > 0) r->setDialHz(cw_dial); }) && ok;
+        { MainWindow w(false, false, true); w.resize(1100, 820); w.show(); auto* at = w.antennas(); auto* tabs = w.findChild<QTabWidget*>();
+          at->bandBox(1)->setCurrentIndex(3); at->bandBox(6)->setCurrentIndex(4); at->onDial(14.074e6); tabs->setCurrentWidget(at); QApplication::processEvents(); const QPixmap p = w.grab(); p.copy(0, 0, p.width(), std::min(p.height(), 830)).save(out + "/antennas.png"); }   // the table ends about 820 px down
+        return ok ? 0 : 1;
+    }
     if (argc > 1 && !std::strcmp(argv[1], "--smoke-settings")) {          // remembered settings, memories, keyboard helpers: with a TEMPORARY settings folder, never the user's
         QTemporaryDir tmp; QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, tmp.path()); std::string failed;
         auto step = [&](const char* n, bool good) { if (!good && failed.empty()) failed = n; };

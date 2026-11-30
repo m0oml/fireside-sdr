@@ -51,3 +51,34 @@ So the high reading is the bridge, not the antenna. The results are stored (`~/.
 that accepts the saved ATU setting compares our SWR with that band's on-load reading + 0.4. They do not change the displayed SWR or the trip.
 The factory fix is the **Null Bridge** adjustment (trimmer C45 on the PA board, 28.1 MHz at about 50 W into a load, reflected detector under 10 mV);
 `firesidekey bridge-null` runs it as 3 s bursts and prints the millivolts, so it can be done without watching the screen. Not done yet.
+
+## Bridge null and meter correction (2026-11-29)
+**Null.** Load (Bird 8343-200 + 50 ohm lead) straight on the PA board's output BNC, `firesidekey bridge-null`, 28.1 MHz, 50 W, 3 s bursts:
+reflected detector 168.8 mV at the factory setting; C45 turned anticlockwise to a clear minimum of about 90 mV (forward then reads ~35 W).
+It does not go below ~90 mV: at 12.5 W it read 22.8 mV (scales with power: a real reflected signal, not an ADC offset), and at 7.1 MHz only
+18 mV (SWR 1.06), so the remaining error rises steeply with frequency (bridge balance or harmonics; not the load). C45 left at the minimum.
+
+**Result through the whole radio (ANT3 into the Bird, 20 W):** our SWR 160 m 1.11, 80 1.07, 60 1.05, 40 1.06, 30 1.09, 20 1.12, 17 1.18,
+15 1.26, 12 1.40, 10 1.55, 6 1.41 (before the null: 1.42 ... 2.95, table above). These are now the on-load baselines (loadcal.conf).
+
+**The forward meter moved with the null.** The factory forward table (EEPROM) was made at the old C45 setting; after the null the same real
+power read 25-45 % low. Fixed in Fireside only (`~/.config/fireside/meter-scale.txt`, `txm::PaCal::scale`, never the EEPROM): forward and
+reflected watts x one factor per band (SWR unchanged), and the factor depends on the reading: `scale x (reading / at)^-slope`.
+- Reference: a true-RMS voltmeter (Marconi 2610, 5 Hz - 25 MHz, thermal) across a 51.9 ohm termination (ten 510 ohm in parallel) on the Bird's
+  output; P = 100 x V^2 / 51.9. Steady 15 s carriers by the PRE-change drive levels (`firesidekey meter-hold`):
+
+  | band | setting | real (voltmeter) | uncorrected | factor | tuner |
+  |------|---------|------------------|-------------|--------|-------|
+  | 160 m | 5 W | 3.97 W | 2.77 W | 1.43 | 3.32 W |
+  | 160 m | 30 W | 29.9 W | 23.58 W | 1.27 | 21.6 W |
+  | 80 m | 5 W | >= 3.35 W | 2.13 W | 1.57 | 3.48 W |
+  | 80 m | 30 W | 29.8 W | 22.11 W | 1.35 | 24.8 W |
+  | 40 m | 5 W | 3.20 W | 1.79 W | 1.79 | 3.01 W |
+  | 40 m | 30 W | 29.9 W | 18.75 W | 1.59 | 22.5 W |
+
+  20 m read ~24 % high on the voltmeter at both powers (the lead to the resistor bundle is no longer a clean 50 ohm at 14 MHz): not used.
+- The pre-change drive levels gave exactly the power they claimed at 30 W (29.8-29.9 W): they were restored, and they anchored the other
+  bands: `firesidekey meter-ref` (20 W by drive level, one factor per band) with the mean slope of 160/80/40 m (0.0573). Checked on the three
+  voltmeter bands that method reads 2-7 % high, so real power there is slightly under the setting (the safe side).
+- The tuner (LDG AT-200PC) is not a power reference: close at 3 W, 17-28 % low at 30 W. Its SWR agrees with ours on 160 m; on 80 m it reads
+  1.30 where ours reads 1.05-1.09 (it read 1.29 there before the null too).

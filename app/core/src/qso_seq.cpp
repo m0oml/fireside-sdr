@@ -103,6 +103,10 @@ bool Sequencer::wait_before_giving_up() {
     waited_ = true; return true;
 }
 void Sequencer::stop() { st_ = Stage::Idle; msg_.clear(); tries_ = 0; }
+bool Sequencer::cancel() {
+    if (!active() || st_ == Stage::Cq || dx_.empty()) return false;
+    st_ = Stage::GaveUp; msg_.clear(); unf_.reset(); return true;
+}
 void Sequencer::call_cq(const std::string& text) { resumed_ = false; start_utc_ = 0; dx_.clear(); dx_grid_.clear(); sent_.clear(); rcvd_.clear(); logged_ = false; log_due_ = false; rr73_done_ = false; reopened_ = 0; set(Stage::Cq, text.empty() ? "CQ " + me_ + " " + grid_ : text); }
 
 bool Sequencer::reply_to(const Heard& h) {

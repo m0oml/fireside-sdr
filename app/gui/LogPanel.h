@@ -17,6 +17,12 @@ class LogPanel : public QWidget {
     Q_OBJECT
 public:
     explicit LogPanel(ReceiverPanel* rx, QWidget* parent = nullptr);
+    void loadConfirmed();                                 // which DXCC entities are confirmed (LoTW or card): Wavelog API v1 ADIF export, at start-up and every 3 hours
+    bool dxccNeeded(const QString& call) const;           // the hunt is on, the confirmations have been read, and this station's entity is not confirmed
+    QString confirmedStatus() const;
+    void setConfirmedForTests(const QStringList& calls);
+    void setHunt(bool on);                                // the "Hunt needed DXCC" tick
+    void setV1Key(const QString& key);                    // the Wavelog API v1 key (read-only is enough), for the confirmations  // tests: these calls' entities are confirmed, the hunt is on
     void setServer(const QString& url, const QString& token, int station);    // also what the connection fields show
     bool configured() const;
     void setLocalDir(const QString& dir);                                     // where log.adi / unsent.adi live (default ~/.local/share/fireside); tests redirect it
@@ -84,6 +90,7 @@ private:
     void emitWorked(const QString& call, int state);    // the worked-before state, or the award tag when the log index has one
     struct IndexLoad { fireside::award::WorkedIndex idx; long long since = 0, max_id = 0; };
     void fetchIndexPage(int page, std::shared_ptr<IndexLoad> load);
+    fireside::award::ConfirmedDxcc confirmed_; bool conf_ready_ = false, conf_busy_ = false; QCheckBox* hunt_ = nullptr; QLabel* conf_state_ = nullptr; QLineEdit* v1_key_ = nullptr;
     fireside::award::WorkedIndex index_; long long index_max_id_ = 0; bool index_ready_ = false, index_busy_ = false; fireside::award::Options hl_; QLabel* hl_state_ = nullptr;
     QHash<QString, int> worked_cache_; QStringList worked_queue_; bool worked_busy_ = false;
     QNetworkReply* post(const QString& path, const QByteArray& body);

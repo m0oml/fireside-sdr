@@ -12,6 +12,7 @@
 #include <QPainter>
 #include <QAbstractButton>
 #include <QPushButton>
+#include <QToolButton>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QSpinBox>
@@ -39,6 +40,7 @@
 #include "fireside/nr2.h"
 #include "fireside/dsp.h"
 #include "MainWindow.h"
+#include "fireside/calibration.h"
 #include "AudioOut.h"
 #include "TransmitCard.h"
 #ifdef FIRESIDE_QTEST
@@ -116,6 +118,11 @@ int main(int argc, char** argv) {
                 else if (p.contains("/api/v2/qso") && rl[0] == "GET") body = "{\"data\":[{\"qso_date\":\"2026-11-10 12:30:00\",\"band\":\"20m\",\"mode\":\"FT8\",\"submode\":null,\"name\":\"Klaus\",\"call\":\"DL2AL\",\"gridsquare\":\"JO43aa\",\"id\":7}],\"meta\":{\"total\":2,\"has_more\":false}}";
                 else if (p.contains("/api/v2/qso")) { code = 201; body = "{\"data\":{\"parsed\":1,\"imported\":1,\"skipped\":0,\"messages\":[]}}"; }
                 else if (p.contains("/api/v2/radio")) { code = 201; body = "{\"data\":{\"id\":1}}"; }
+                else if (p.contains("/api/get_contacts_adif") && rl[0] == "POST") {                       // API v1: the confirmations (key in the body)
+                    if (!QString::fromUtf8(buf->mid(he + 4, cl)).contains("\"key\":\"wl1testkey\"")) { code = 401; body = "{\"status\":\"failed\",\"reason\":\"missing or invalid api key\"}"; }
+                    else body = "{\"status\":\"successful\",\"message\":\"Export successful\",\"lastfetchedid\":9,\"exported_records\":4,\"qsos\":["
+                                "{\"CALL\":\"DL2AL\",\"DXCC\":\"230\",\"LOTW_QSL_RCVD\":\"Y\",\"QSL_RCVD\":\"N\"},{\"CALL\":\"F5XYZ\",\"DXCC\":\"227\",\"LOTW_QSL_RCVD\":\"\",\"QSL_RCVD\":\"Y\"},"
+                                "{\"CALL\":\"JA1XYZ\",\"DXCC\":\"339\",\"LOTW_QSL_RCVD\":\"R\",\"QSL_RCVD\":\"N\"},{\"CALL\":\"VK2XYZ\",\"DXCC\":\"150\",\"LOTW_QSL_RCVD\":\"N\",\"QSL_RCVD\":\"N\"}]}"; }
                 c->write(QString("HTTP/1.1 %1 X\r\nContent-Type: application/json\r\nContent-Length: %2\r\nConnection: close\r\n\r\n").arg(code).arg(body.size()).toLatin1() + body); c->disconnectFromHost();
             });
         });
@@ -181,6 +188,35 @@ int main(int argc, char** argv) {
             r->endQso("CALL5X", true); r->addDecodedText("093615  -6  0.1 1500 ~  M0OML CALL5X JN11\n");
             step("callers: worked, calling again within 10 min: not listed, and the status says why", !r->callersText().contains("CALL5X") && r->status().contains("CALL5X called you: not queued"));
             clk += 11 * 60000; r->addDecodedText("094700  -6  0.1 1500 ~  M0OML CALL5X JN11\n"); step("callers: after 10 min, listed again", r->callersText().contains("CALL5X"));
+            {   // the needed-DXCC hunt: confirmations from Wavelog API v1, then needed stations calling CQ at the top of the queue
+                lp->loadConfirmed(); step("hunt: without a v1 key the confirmations are not asked for", lp->confirmedStatus().contains("add the API v1 key"));
+                lp->setV1Key("wrongkey"); lp->loadConfirmed(); step("hunt: a refused v1 key is reported", waitFor([&] { return lp->confirmedStatus().contains("refused the v1 key"); }));
+                lp->setV1Key("wl1testkey"); lp->loadConfirmed();
+                step("hunt: confirmations read: LoTW or card only (requested and N are not)", waitFor([&] { return lp->confirmedStatus().contains("2 DXCC entities confirmed") && lp->confirmedStatus().contains("in 4 QSOs"); }));
+                { bool in_url = false, in_body = false; for (const auto& s2 : seen) if (s2.path.contains("get_contacts_adif")) { in_url |= s2.path.contains("wl1testkey"); in_body |= s2.body.contains("\"output_format\":\"json\"") && s2.body.contains("LOTW_QSL_RCVD"); }
+                  step("hunt: the v1 key goes in the body, never the URL; JSON with the QSL fields is asked for", !in_url && in_body); }
+                step("hunt: Germany and France confirmed; Japan (requested) and Australia (worked) still needed",
+                     !lp->dxccNeeded("DL9XX") && !lp->dxccNeeded("F4ABC") && lp->dxccNeeded("JA1ABC") && lp->dxccNeeded("VK3ABC"));
+                r->clearCallers(); r->clearDecoded();
+                r->addDecodedText("094800  -9  0.1 2000 ~  M0OML CALL7X JN11\n");
+                r->addDecodedText("094815  -12  0.2 1100 ~  CQ JA1ABC PM95\n094815  -5  0.1 1400 ~  CQ DL9XX JO31\n");
+                step("hunt: a needed station calling CQ goes to the top, above a caller; a confirmed one is not queued",
+                     r->nextCaller({}).first == "JA1ABC" && r->isNeededCaller("JA1ABC") && !r->callersText().contains("DL9XX") && r->callersText().contains("CALL7X") && r->callersText().contains("needed DXCC"));
+                r->queueTop("CALL8X", "094815  -9  0.1 1900 ~  CQ CALL8X JN11");
+                r->addDecodedText("094830  -12  0.2 1100 ~  CQ DX JA1ABC PM95\n");
+                step("hunt: a station queued by hand stays above; a repeat CQ (CQ DX too) keeps one entry", r->nextCaller({}).first == "CALL8X" && r->nextCaller({"CALL8X"}).first == "JA1ABC" && r->callersText().count("JA1ABC") == 1);
+                r->addDecodedText("094845  -12  0.2 1100 ~  W1AW JA1ABC -10\n"); step("hunt: heard working someone else: off the queue", !r->callersText().contains("JA1ABC"));
+                r->addDecodedText("094900  -12  0.2 1100 ~  CQ JA1ABC PM95\n"); step("hunt: CQ again: back in the queue", r->isNeededCaller("JA1ABC"));
+                r->endQso("JA1ABC", false); r->addDecodedText("094930  -12  0.2 1100 ~  CQ JA1ABC PM95\n");
+                step("hunt: no answer: not queued again within 30 min", !r->callersText().contains("JA1ABC"));
+                clk += 29 * 60000; r->addDecodedText("095930  -12  0.2 1100 ~  CQ JA1ABC PM95\n"); step("hunt: still resting at 29 min", !r->callersText().contains("JA1ABC"));
+                clk += 2 * 60000; r->addDecodedText("100130  -12  0.2 1100 ~  CQ JA1ABC PM95\n"); step("hunt: after 30 min: queued again", r->isNeededCaller("JA1ABC"));
+                clk += 4 * 60000; r->tickCallers(); step("hunt: no CQ heard for 3 min: off the queue (a caller stays)", !r->callersText().contains("JA1ABC") && r->callersText().contains("CALL7X"));
+                r->addDecodedText("100530  -12  0.2 1100 ~  CQ VK3ABC QF22\n"); r->endQso("VK3ABC", true); clk += 20 * 60000;
+                r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK3ABC QF22\n"); step("hunt: worked: not hunted again this session", !r->callersText().contains("VK3ABC"));
+                r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK2ABC QF56\n"); step("hunt: another station from the same unconfirmed country still is", r->isNeededCaller("VK2ABC"));
+                lp->setHunt(false); r->addDecodedText("102545  -12  0.2 1300 ~  CQ ZL1ABC RF72\n"); step("hunt: untick: nothing more is queued", !r->callersText().contains("ZL1ABC"));
+                r->clearCallers(); }
             r->clearDecoded();
             {   // the QSO pane during a QSO: only the partner (and our overs); anyone else calling waits in the callers area; the end is marked
                 r->setDecoderIndex(4); r->clearQso(); r->setQsoPartner("DK0ULR");
@@ -716,7 +752,12 @@ int main(int argc, char** argv) {
             auto count = [&](uint32_t code) { size_t n = 0; for (auto c : ops()) n += c == code; return n; };
             if (tc) {
                 tc->setConfirmForTests(true);
-                step("arm usable once the radio is started", tc->armButton()->isEnabled() && !tc->tuneButton()->isEnabled() && !tc->measureButton()->isEnabled());
+                {   // the calibration (firesidecal writes it; the app only reads it): every band but 160 m, at the simulated PA's level
+                    fireside::cal::Calibration c; c.serial = "test"; c.written_utc = "2026-11-29T00:00:00Z";
+                    for (int b = 1; b < fireside::txm::kBands; ++b) c.bands[size_t(b)].drive = {{20.0, 11150.0}};
+                    tc->setCalibrationForTests(c);
+                }
+                step("arm usable once the radio is started", tc->armButton()->isEnabled() && !tc->tuneButton()->isEnabled());
                 const size_t n = ops().size(); tc->autoArm(); wait_idle(20000);                    /* what runs by itself once a real radio starts */
                 const QString st = tc->statusLabel()->text();
                 if (TransmitCard::findBackup().isEmpty()) {
@@ -729,20 +770,16 @@ int main(int argc, char** argv) {
                     w.pollStatusBar(); for (int i = 0; i < 4; ++i) w.pollStatusBar();
                     step("status bar: supply 13.8 V and PA 35 C from the simulated radio (read-only)", w.supplyLabel()->text() == "Supply: 13.8 V" && w.paTempLabel()->text().startsWith("PA: 35") && ops().size() == n + 8 && w.falseDecodesLabel()->text().startsWith("False decodes dropped: "));
                     rx->setDialHz(14.336e6); pump(5);
-                    step("tune usable before a measurement (EEPROM table drive)", tc->tuneButton()->isEnabled() && tc->measureButton()->isEnabled() && tc->testToneButton()->isEnabled());
-                    tc->measureButton()->click(); wait_idle(20000);
-                    step("drive measured on the simulated PA", tc->statusLabel()->text().contains("Drive measured") && !w.simRadio()->keyed && tc->tuneButton()->isEnabled());
+                    step("calibration read: 10 of 11 bands ready", tc->calibrationStatus().contains("10 of 11 bands ready") && tc->tuneButton()->isEnabled() && tc->testToneButton()->isEnabled());
+                    {   // an uncalibrated band refuses to transmit, with the way to fix it
+                        rx->setDialHz(1.840e6); pump(5); rx->myCallBox()->setText("M0OML"); tc->messageBox()->setText("CQ M0OML IO91");
+                        const size_t m0 = count(1292); tc->sendButton()->click(); pump(5); for (int i = 0; i < 300 && (tc->sendQueued() || tc->busy()); ++i) pump(1);
+                        step("160 m (not calibrated): refused, nothing keyed", tc->statusLabel()->text().contains("firesidecal") && count(1292) == m0 && !w.simRadio()->keyed);
+                        rx->setDialHz(14.336e6); pump(5);
+                    }
                     const size_t mox = count(1292); tc->tuneButton()->click(); wait_idle(40000);
                     step("ATU tune passes on the simulated radio", tc->statusLabel()->text().contains("PASS") && tc->memoryLabel()->text().contains("ind 30 cap 7"));
                     step("the tune keyed once and unkeyed", count(1292) == mox + 2 && !w.simRadio()->keyed);
-                    {   // the S-meter check with the internal generator: receive only, every relay switched back (the simulated radio has no generator: "not seen")
-                        rx->setModeIndex(0); pump(3); const size_t mox0 = count(1292);
-                        step("S-meter check button usable once armed", tc->genCheckButton()->isEnabled());
-                        tc->genCheckButton()->click(); pump(3); wait_idle(40000);
-                        step("S-meter check: generator, test and signal relays and full duplex on and off again, nothing keyed",
-                             count(1249) == 2 && count(1248) == 2 && count(1250) == 2 && count(1296) == 2 && count(1292) == mox0 && !w.simRadio()->keyed
-                             && tc->statusLabel()->text().contains("S-meter check"));
-                    }
                     tc->ftPowerBox()->setValue(5);                                                   // the sends below at 5 W (the default is 20 W)
                     {   // FT4: a queued send goes out in its slot; a queued one is cancelled by Stop without keying
                         const auto modes = tc->digitalPart()->findChildren<QComboBox*>(); for (auto* c : modes) if (c->count() == 2 && c->itemText(0) == "FT8") c->setCurrentIndex(1);
@@ -947,28 +984,6 @@ int main(int argc, char** argv) {
                             if (sb4) sb4->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10);
                             tc->setMaxTriesForTests(0);
                         }
-                        {   // Calibrate with a load (2026-11-28): two bands on ANT3, receive checks, tune, drive, 5 / 15 W tones; Stop ends it; an "antenna" stops it
-                            auto until = [&](const std::function<bool()>& f) { for (int i = 0; i < 9000 && !f(); ++i) pump(1); return f(); };
-                            const double d0 = rx->dialHz(); w.simRadio()->pass_ind = 3; w.simRadio()->pass_cap = 2;
-                            tc->setLoadCalFastForTests(true);
-                            step("load cal: starts", tc->startLoadCal(3, {5, 3}) && tc->loadCalRunning());
-                            step("load cal: runs to the end", until([&] { return !tc->loadCalRunning(); }));
-                            const QString rep = tc->loadCalReport();
-                            step("load cal: both bands done, drive and tones recorded", tc->statusText().contains("done on 2 band") && rep.contains("20m") && rep.contains("40m")
-                                 && rep.count("W per drive") == 2 && !w.simRadio()->keyed);
-                            step("load cal: the dial is back", std::fabs(rx->dialHz() - d0) < 1);
-                            w.simRadio()->pass_ind = 40; w.simRadio()->pass_cap = 30;                        // not a load: the tuner needs a lot of matching (12 m: nothing saved for ANT3 there)
-                            pump(70); until([&] { return !tc->busy(); });                                        // the band's ATU restore after the routine (~1.5 s)
-                            step("load cal: a jack that needs real matching stops it", tc->startLoadCal(3, {8}) && until([&] { return !tc->loadCalRunning(); })
-                                 && tc->statusText().contains("not a load") && !w.simRadio()->keyed);
-                            w.simRadio()->pass_ind = 3; w.simRadio()->pass_cap = 2; pump(70); until([&] { return !tc->busy(); });
-                            QPushButton* sbl = nullptr; for (auto* bt : tc->digitalPart()->findChildren<QPushButton*>()) if (bt->text() == "Stop") sbl = bt;
-                            step("load cal: Stop ends it", tc->startLoadCal(3, {9, 10}) && until([&] { return tc->busy(); }) && (sbl ? (sbl->click(), true) : false)
-                                 && until([&] { return !tc->loadCalRunning() && !tc->busy(); }) && tc->statusText().contains("stopped") && !w.simRadio()->keyed);
-                            pump(70); until([&] { return !tc->busy(); });
-                            step("load cal: the dial and preamp are back afterwards", std::fabs(rx->dialHz() - d0) < 1 && rp->session().preamp_on() == pre->isChecked());
-                            w.simRadio()->pass_ind = 30; w.simRadio()->pass_cap = 7; rx->setDialHz(d0); pump(20);
-                        }
                         {   // a late RR73 after giving up (OD5ZZ 2026-11-28): 73 on the QSO's audio frequency, logged with its reports and start time, then CQ again
                             tc->autoSeqBox()->setChecked(true); tc->setMaxTriesForTests(2); tc->attendedBox()->setChecked(true);
                             auto until = [&](const std::function<bool()>& f) { for (int i = 0; i < 6000 && !f(); ++i) pump(1); return f(); };
@@ -987,6 +1002,22 @@ int main(int argc, char** argv) {
                             step("late RR73: then CQ again", until([&] { return tc->qsoText().startsWith("Calling CQ"); }));
                             QPushButton* sb6 = nullptr; for (auto* bt : tc->digitalPart()->findChildren<QPushButton*>()) if (bt->text() == "Stop") sb6 = bt;
                             if (sb6) sb6->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10);
+                            tc->setMaxTriesForTests(0);
+                        }
+                        {   // the x on the QSO header, clicked during our over to them (bug 2026-11-30: it stopped the over and then stayed silent): CQ goes on
+                            tc->autoSeqBox()->setChecked(true); tc->setMaxTriesForTests(6); tc->attendedBox()->setChecked(true);
+                            auto until = [&](const std::function<bool()>& f) { for (int i = 0; i < 6000 && !f(); ++i) pump(1); return f(); };
+                            tc->ftHzBox()->setValue(1200); tc->cqButton()->click(); pump(2);
+                            step("cancel: CQ goes out", until([&] { return tc->busy(); }));
+                            rx->addDecodedText(label(wall()) + " -10  0.1 1200 ~  M0OML SV2SIH KN10\n"); pump(2);
+                            step("cancel: their answer starts the QSO", until([&] { return tc->qsoActive() && tc->busy() && tc->messageText().startsWith("SV2SIH M0OML"); }));
+                            auto* xb = rx->findChild<QToolButton*>("qsocancel"); pump(2);
+                            step("cancel: the x shows on the QSO header", xb && xb->isVisible());
+                            if (xb) xb->click(); pump(2);
+                            step("cancel: the over to them stops, the QSO ends unlogged", until([&] { return !tc->busy() && !tc->qsoActive(); }) && rx->qsoPaneText().contains("QSO with SV2SIH cancelled"));
+                            step("cancel: then CQ again (Auto CQ on)", until([&] { return tc->qsoText().startsWith("Calling CQ") && tc->busy(); }) && !tc->messageText().contains("SV2SIH"));
+                            QPushButton* sb7 = nullptr; for (auto* bt : tc->digitalPart()->findChildren<QPushButton*>()) if (bt->text() == "Stop") sb7 = bt;
+                            if (sb7) sb7->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10);
                             tc->setMaxTriesForTests(0);
                         }
                         {   // Attended CQ: a call we started that gives up goes back to CQ; after the block of calls a pause and the other slot; an answer in the pause; a typed message
@@ -1016,6 +1047,22 @@ int main(int argc, char** argv) {
                             step("attended CQ: a typed message goes out", until([&] { return tc->busy(); }));
                             step("attended CQ: after it, back to CQ", until([&] { return !tc->busy() && tc->messageText().startsWith("CQ M0OML") && (tc->sendQueued() || tc->busy()); }));
                             if (sb5) sb5->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10);
+                            {   // the needed-DXCC hunt: a needed station heard calling CQ while we CQ is called after our over (4 tries); never from idle
+                                auto* lp2 = w.logPanel(); lp2->setConfirmedForTests({"DL2AL"}); rx->clearCallers();
+                                tc->setAttendedCallsForTests(6); tc->attendedBox()->setChecked(true); tc->cqButton()->click(); pump(2);
+                                step("hunt: our CQ goes out", until([&] { return tc->busy(); }));
+                                const long long kh = (long long)std::floor(wall() / 7.5) - 1;
+                                rx->addDecodedText(label(kh * 7.5) + " -12  0.2 1100 ~  CQ JA1ABC PM95\n"); pump(2);
+                                step("hunt: heard during our over: queued at the top, our over is not cut short", rx->isNeededCaller("JA1ABC") && tc->busy());
+                                step("hunt: after our CQ, the needed station is called (4 tries), Attended CQ stays ticked",
+                                     until([&] { return !tc->busy() && tc->messageText().startsWith("JA1ABC M0OML") && (tc->sendQueued() || tc->busy()); })
+                                     && tc->statusText().contains("needed DXCC") && tc->statusText().contains("4 tries") && tc->attendedBox()->isChecked());
+                                if (sb5) sb5->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10); rx->clearCallers();
+                                const long long ki = (long long)std::floor(wall() / 7.5) - 1;
+                                rx->addDecodedText(label(ki * 7.5) + " -12  0.2 1100 ~  CQ VK3ABC QF22\n"); pump(20);
+                                step("hunt: not calling CQ: a needed station is only queued, nothing is sent", rx->isNeededCaller("VK3ABC") && !tc->sendQueued() && !tc->busy());
+                                lp2->setHunt(false); rx->clearCallers();
+                            }
                             tc->setMaxTriesForTests(0); tc->setAttendedCallsForTests(0); tc->setAttendedPauseForTests(-1);
                         }
                         {   // a safety stop during the RR73 repeat of an already-logged QSO, with another station waiting: nothing keys again by itself
@@ -1069,8 +1116,7 @@ int main(int argc, char** argv) {
                         step("unkeyed: the receive picture is back", !rx->txViewOn());
                         {   // FM (simplex): Auto voice in FM keys an FM over with PowerSDR's FM set-up; a repeater shift refuses (transmit with shift is not in yet)
                             auto last_d1 = [&](uint32_t code) { uint32_t v = 0xFFFFFFFFu; for (auto& wr : bus->writes) if ((fireside::sim::be_word(wr.second, 0) & 0x7FFFFFFFu) == code) v = fireside::sim::be_word(wr.second, 4); return v; };
-                            rx->setModeGroup(0); pump(2); rx->setDialHz(29.600e6); pump(5); tc->measureButton()->click(); wait_idle(20000);
-                            step("FM: drive measured on 10 m", tc->statusLabel()->text().contains("Drive measured") && !w.simRadio()->keyed);
+                            rx->setModeGroup(0); pump(2); rx->setDialHz(29.600e6); pump(5);
                             const auto& ch = ReceiverPanel::ukRepeaterChannels(); rx->selectRepeater(0); rx->setTxToneHz(77.0); pump(3);
                             step("FM: the 1750 button shows in FM", tc->burstButton() && tc->burstButton()->isVisibleTo(tc) && rx->modeIndex() == 4 && ch[0].shift_hz == 0);
                             const size_t f0 = count(1292); tc->setPttForTests(true); for (int i = 0; i < 300 && !w.simRadio()->keyed; ++i) pump(1);

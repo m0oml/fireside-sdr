@@ -206,6 +206,28 @@ TEST(pa_meter_hits_the_calibration_points_and_reads_swr) {
     CHECK_NEAR(*txm::read(c, 5, 966, 966).swr, 25.0, 1e-9);                                           // reflected >= forward: shown as 25
     txm::PaCal bad; CHECK_EQ(txm::watts(bad, 5, 900), 0.0); CHECK(!txm::read(bad, 5, 900, 100).swr);  // no calibration: no meter
 }
+TEST(pa_meter_correction_scales_forward_and_reflected_alike) {   // after the bridge re-null (C45, 2026-11-29): meter-scale.txt
+    txm::PaCal c = cal20(); const auto base = txm::read(c, 5, 966, 238);
+    c.scale[5].scale = 1.32; const auto r = txm::read(c, 5, 966, 238);
+    CHECK_NEAR(r.fwd_w, base.fwd_w * 1.32, 1e-9); CHECK_NEAR(r.rev_w, base.rev_w * 1.32, 1e-9); CHECK(r.swr && base.swr); CHECK_NEAR(*r.swr, *base.swr, 1e-9);   // SWR unchanged
+    CHECK_NEAR(txm::read(c, 9, 966, 238).fwd_w, txm::read(cal20(), 9, 966, 238).fwd_w, 1e-9);          // another band: untouched
+    for (double bad : {0.0, 0.3, 2.5, -1.0}) { c.scale[5].scale = bad; CHECK_NEAR(txm::read(c, 5, 966, 238).fwd_w, base.fwd_w, 1e-9); }   // out of range: ignored (x1)
+    const auto t = txm::parse_scale_text("band=10m scale=1.3200\nband=40m scale=1.1\nband=20m scale=3.0\nband=99m scale=1.1\njunk\nband=6m scale=0.4\n");
+    CHECK_NEAR(t[9].scale, 1.32, 1e-9); CHECK_NEAR(t[3].scale, 1.1, 1e-9); CHECK_EQ(t[5].scale, 0.0); CHECK_EQ(t[10].scale, 0.0);   // 3.0 and 0.4: refused
+    CHECK_EQ(txm::scale_text(t), std::string("band=40m scale=1.1000\nband=10m scale=1.3200\n"));
+    CHECK_EQ(txm::scale_text(txm::parse_scale_text(txm::scale_text(t))), txm::scale_text(t));
+    {   // power-dependent (the 40 m voltmeter fit, 2026-11-29): x1.5947 at an 18.75 W reading, x1.788 at 1.79 W
+        txm::ScaleFix f{1.5947, 18.75, 0.0486};
+        CHECK_NEAR(txm::scale_for(f, 18.75), 1.5947, 1e-9); CHECK_NEAR(txm::scale_for(f, 1.79), 1.788, 0.01); CHECK(txm::scale_for(f, 40) < 1.5947);
+        CHECK_NEAR(txm::scale_for(f, 0.0), txm::scale_for(f, 0.5), 1e-12);                                // a tiny reading: clamped, never huge
+        CHECK_NEAR(txm::scale_for(txm::ScaleFix{1.3, 0, 0}, 5), 1.3, 1e-12); CHECK_NEAR(txm::scale_for(txm::ScaleFix{}, 5), 1.0, 1e-12);
+        const auto u = txm::parse_scale_text("band=40m scale=1.5947 at=18.75 slope=0.0486\nband=20m scale=1.76 at=-3 slope=9\n");
+        CHECK_NEAR(u[3].at_w, 18.75, 1e-9); CHECK_NEAR(u[3].slope, 0.0486, 1e-9); CHECK_EQ(u[5].at_w, 0.0); CHECK_EQ(u[5].slope, 0.0);   // nonsense at / slope: a fixed factor
+        CHECK_EQ(txm::scale_text(u), std::string("band=40m scale=1.5947 at=18.750 slope=0.0486\nband=20m scale=1.7600\n"));
+        txm::PaCal c2 = cal20(); c2.scale[5] = txm::ScaleFix{1.5, 11.45, 0.05}; const auto rr = txm::read(c2, 5, 966, 238);
+        CHECK_NEAR(rr.fwd_w, base.fwd_w * txm::scale_for(c2.scale[5], base.fwd_w), 1e-9); CHECK_NEAR(*rr.swr, *base.swr, 1e-9);   // still the same factor on both: SWR kept
+    }
+}
 TEST(supply_and_pa_temperature_readings_use_powersdrs_scaling) {
     CHECK_NEAR(txm::supply_volts(2055), 13.80, 0.01); CHECK_NEAR(txm::supply_volts(4095), 27.49, 0.01); CHECK_EQ(txm::supply_volts(0), 0.0);
     CHECK_NEAR(txm::pa_temp_c(959), 35.0, 0.2); CHECK_NEAR(txm::pa_temp_c(360), 201.1, 0.2);     // 0.585 V = 35 C; 0.22 V = 201 C (PowerSDR: 301 - mV / 2.2)
@@ -336,12 +358,44 @@ TEST(tx_control_arms_only_on_an_eeprom_identical_to_the_backup) {
     r.tx->retire(); CHECK(!r.tx->armed()); CHECK_THROWS(r.tx->arm(img, img), std::runtime_error);
     const size_t n = write_ops(r.bus).size(); auto t = r.tx->tune(14.336, 3, 1.5, {}); CHECK(!t.outcome); CHECK(!t.why_not.empty()); CHECK_EQ(write_ops(r.bus).size(), n);
 }
+TEST(tx_control_meter_correction_is_kept_across_arming_and_used_by_the_ramp) {   // meter-scale.txt: the readings (and so the measured drive) follow it
+    if (backup_image().empty()) return;
+    TxRig a; a.tx->arm(backup_image(), backup_image()); const auto ra = a.tx->ramp(14.336, 2.0, {}); CHECK(ra.reached);
+    TxRig b; txm::ScaleTable sc{}; sc[5].scale = 1.25; b.tx->set_meter_scale(sc);              // set before arming (as the app's loadState does after it: both work)
+    b.tx->arm(backup_image(), backup_image()); CHECK_NEAR(b.tx->meter_scale()[5].scale, 1.25, 1e-12);
+    const auto rb = b.tx->ramp(14.336, 2.0, {}); CHECK(rb.reached);
+    CHECK_NEAR(rb.k / ra.k, 1.25, 0.12);                                                               // the meter reads 1.25x: 2 W shown is 1.6 W real
+    b.tx->set_meter_scale({}); CHECK_EQ(b.tx->meter_scale()[5].scale, 0.0);
+}
+TEST(ramp_gate_keeps_its_swr_and_power_limits) {   // regression 2026-11-29: an edit once hid these limits inside a comment
+    if (backup_image().empty()) return;
+    TxRig r; r.tx->arm(backup_image(), backup_image()); r.sim.rev_frac = 0.3;                         // SWR ~3.4: above the ramp's 3.0, below the gate's default 5.0
+    const auto res = r.tx->ramp(14.336, 5.0, {});
+    CHECK(!res.reached); CHECK(res.stop.find("SWR") != std::string::npos); CHECK(!r.sim.keyed);
+    TxRig c; c.tx->arm(backup_image(), backup_image()); txc::Options o; o.calibration = true;          // calibration may ramp to 50 W, never past it
+    CHECK(!c.tx->ramp(14.336, 60.0, o).reached); CHECK(!c.tx->ramp(14.336, 16.0, {}).reached);
+    TxRig d; d.tx->set_k(5, 11150); d.tx->arm(backup_image(), backup_image());                        // regression 2026-11-29: firesidecal's 20 W step was refused at 15 W
+    const auto h = d.tx->ramp(14.336, 20.0, o, {}, {}, 2.0);
+    CHECK(h.reached); CHECK_NEAR(h.hold_fwd_w, 20.0, 2.0); CHECK_NEAR(h.hold_k, 11150, 1500); CHECK(h.max_fwd_w < 1.3 * 20); CHECK(!d.sim.keyed);
+}
+TEST(tx_control_takes_the_drive_level_for_the_power_asked) {   // the calibration file's points (firesidecal): 5 W uses the 5 W level, 100 W the highest
+    TxRig r; r.tx->set_drive(5, {{5, 8000}, {30, 20000}, {50, 19000}});
+    CHECK_NEAR(r.tx->k_at(5, 5), 8000, 1e-9); CHECK_NEAR(r.tx->k_for(5), 20000, 1e-9); CHECK_NEAR(r.tx->k_at(5, 100), 19000, 1e-9);
+    CHECK(r.tx->k_at(5, 12) > 8000 && r.tx->k_at(5, 12) < 20000);
+    r.tx->set_drive(5, {{5, 12}}); CHECK_EQ(r.tx->k_for(5), 0.0);                                    // nonsense: not calibrated
+    cal::Calibration c; c.bands[3].drive = {{20, 25000}}; c.bands[3].meter = txm::ScaleFix{1.6, 18.75, 0.05};
+    r.tx->set_calibration(c);
+    CHECK_NEAR(r.tx->k_for(3), 25000, 1e-9); CHECK_EQ(r.tx->k_for(5), 0.0); CHECK_NEAR(r.tx->meter_scale()[3].scale, 1.6, 1e-12);
+    r.tx->set_k(9, 17000); CHECK_NEAR(r.tx->k_at(9, 5), 17000, 1e-9);                                // the old single figure: one point
+    CHECK_EQ(r.tx->all_k().count(9), size_t(1)); CHECK_EQ(r.tx->all_k().count(5), size_t(0));
+}
 TEST(tx_control_ramp_reaches_the_target_and_measures_the_drive) {
     if (backup_image().empty()) return;
     TxRig r; r.tx->arm(backup_image(), backup_image());
+    const double k_before = r.tx->k_for(5);
     std::vector<double> fwd; auto res = r.tx->ramp(14.336, 2.0, {}, [&](const txc::Progress& p) { fwd.push_back(p.rd.fwd_w); });
     CHECK(res.reached); CHECK(res.max_fwd_w < 3.0 && res.max_fwd_w >= 1.6); CHECK(!r.sim.keyed); CHECK(!r.tx->keyed());
-    CHECK_NEAR(res.k, 11150, 1500); CHECK_NEAR(r.tx->k_for(5), res.k, 1e-9);
+    CHECK_NEAR(res.k, 11150, 1500); CHECK_NEAR(res.hold_k, 11150, 1500); CHECK_NEAR(res.hold_fwd_w, 2.0, 0.25); CHECK(res.hold_swr >= 1.0); CHECK_EQ(r.tx->k_for(5), k_before);                               // measured and reported, never saved by the ramp (firesidecal decides)
     CHECK(!fwd.empty());
     TxRig d; d.sim.dead_pa = true; d.tx->arm(backup_image(), backup_image());                           // nothing comes out: stops at the 1 W drive point
     auto dr = d.tx->ramp(14.336, 2.0, {}); CHECK(!dr.reached); CHECK(dr.stop.find("5 mW") != std::string::npos); CHECK(!d.sim.keyed);
@@ -364,8 +418,8 @@ TEST(tx_control_tune_on_an_unmeasured_band_borrows_the_next_bands_measured_drive
     CHECK_EQ(r.tx->k_estimate(3, &from), 0.0); CHECK_EQ(from, -1);                                 // no measured neighbour
     std::vector<std::string> said; auto t = r.tx->tune(24.915, 3.0, 1.5, {}, {}, [&](const std::string& m) { said.push_back(m); });
     CHECK(t.outcome && t.estimated_drive); CHECK(t.max_fwd_w > 2.0 && t.max_fwd_w < 5.0); CHECK(!r.sim.keyed);
-    bool named = false; for (auto& m : said) named = named || m.find("using 15m's measured level") != std::string::npos; CHECK(named);
-    CHECK_EQ(r.tx->k_for(8), 0.0);                                                                  // nothing stored for 12 m: Measure drive does that
+    bool named = false; for (auto& m : said) named = named || m.find("tuning with 15m's level") != std::string::npos; CHECK(named);
+    CHECK_EQ(r.tx->k_for(8), 0.0);                                                                  // nothing stored for 12 m: only firesidecal does that
     CHECK(!r.tx->tune(24.915, 16, 1.5, {}).outcome);                                               // the 15 W tune limit still holds
 }
 TEST(tx_control_tune_passes_saves_the_band_and_aborts_on_request) {
@@ -490,7 +544,8 @@ TEST(ft4_transmission_decodes_on_time_at_the_set_power) {
         auto res = r.tx->send_ft(14.080, "CQ M0OML IO91", 1500, true, par, 5.0, o);
         CHECK(res.sent); CHECK(!r.sim.keyed); CHECK_NEAR(res.slot_utc, next, 1e-3);
         CHECK_NEAR(res.mean_fwd_w, 5.0, 0.6);                                                // the loop brought it to the set power
-        CHECK(r.tx->k_for(5) > 8000 && r.tx->k_for(5) < 11150 * 1.05);                        // and the band's drive level learned towards the truth (11 150)
+        const double k0 = r.tx->k_for(5);
+        CHECK(k0 <= 0 || std::fabs(res.cal_error - (res.k / k0 - 1.0)) < 1e-9);                   // an over reports how far off the calibration was, and changes nothing
         // decode what went out: undo the mirror, slot start from the write times, USB audio = Re{z}, 12 kHz
         size_t s0 = 0; for (auto& m : marks) if (m.first <= res.slot_utc) s0 = m.second + size_t(std::lround((res.slot_utc - m.first) * rate));
         std::vector<dsp::cf> z; for (size_t i = s0; i < iq.size() && i < s0 + size_t(7.5 * rate); ++i) z.push_back(dsp::cf(float(iq[i].real()), float(-iq[i].imag())));
@@ -645,12 +700,15 @@ TEST(ft_without_the_mirror_puts_the_signal_above_the_carrier_on_the_wire) {
     CHECK(res.sent); CHECK(decodes(r.audio(slot, 7.5, false), true, "CQ M0OML IO91", 1000));
 }
 
+static constexpr double kTrimWarnTest = txc::kTrimWarn;
 TEST(ft_closed_loop_raises_a_low_drive_and_the_gate_stops_a_dangerous_one) {
     if (backup_image().empty()) return;
     {   // the band's level reads 80 % too high: the drive starts at 2.8 W, the loop brings it up to 5 W, and learns
         double slot = 0; FtRig r(utc_before_slot(7.5, tx::Parity::Odd, 8.0, &slot)); r.tx->set_k(5, 20000); txc::Options o;
         auto res = r.tx->send_ft(14.080, "CQ M0OML IO91", 1500, true, tx::Parity::Odd, 5.0, o);
-        CHECK(res.sent); CHECK_NEAR(res.mean_fwd_w, 5.0, 0.6); CHECK(r.tx->k_for(5) < 20000 && r.tx->k_for(5) > 11150 * 0.95);
+        CHECK(res.sent); CHECK_NEAR(res.mean_fwd_w, 5.0, 0.6);
+        CHECK_NEAR(r.tx->k_for(5), 20000, 1e-9);                                                 // no learning (user 2026-11-29)
+        CHECK(res.cal_error < -kTrimWarnTest);                                                    // the over said the calibration was off (the band gives less than 20000 says)
     }
     {   // the level reads 1.7 x too low: full drive would be ~8.6 W for a 5 W over (limit 7.5 W); the soft start (3 dB low) begins at ~4.3 W and the loop trims to 5 W
         double slot = 0; FtRig r(utc_before_slot(7.5, tx::Parity::Odd, 8.0, &slot)); r.tx->set_k(5, 6500); txc::Options o;

@@ -3,6 +3,8 @@
 // Proven on the radio 2026-11-19 (analysis/transmit-stage2.md section 8). Qt-free; one operation at a time; abort() makes a running one unkey at once.
 // Lifetime: owned by RadioSession while the radio is started. disarm() aborts a running operation and WAITS for it, so the Flex is never used afterwards.
 #pragma once
+#include "fireside/calibration.h"
+#include <array>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -31,7 +33,8 @@ struct Progress { double t = 0, drive = 0; txm::Reading rd; };
 using ProgressFn = std::function<void(const Progress&)>;
 // mirror_q: the radio needs the TX I/Q mirrored, as for receive (verified on the air 2026-11-19: with it the test tone was at dial + 1 kHz on a WebSDR,
 // without it nothing on USB).
-struct Options { double rate = 48000, tone_hz = 1000; bool mirror_q = true; int tx_ant = 1; };   // tx_ant: ANT1..ANT3 (only ANT1 goes through the ATU)
+struct Options { double rate = 48000, tone_hz = 1000; bool mirror_q = true; int tx_ant = 1;
+                 bool calibration = false; };   // calibration (firesidecal into a dummy load only): ramp() may go to kBridgeMaxW (50 W) instead of 15 W   // tx_ant: ANT1..ANT3 (only ANT1 goes through the ATU)
 
 // Drive calibration (W per drive^2) per band belongs to ONE radio: there is no built-in default (a value measured on one FLEX-5000 is not trusted for
 // another). Measure it with ramp(); keep it in a file per radio. Text: "band=20m k=11150" per line.
@@ -40,6 +43,7 @@ std::string drive_text(const std::map<int, double>& k);
 
 struct MeterCompare { double t = 0; int adc_fwd = 0, adc_rev = 0; double fwd_w = 0, rev_w = 0, swr = 0; std::optional<double> atu_fwd_w, atu_rev_w, atu_swr; };
 struct RampResult { bool reached = false, unkey_failed = false; std::string stop; double max_fwd_w = 0, k = 0, seconds = 0;
+                    double hold_k = 0, hold_fwd_w = 0, hold_swr = 0;   // averaged over the steady hold at the target (the drive level AT that power)
                     std::vector<MeterCompare> compare; };   // while holding: our detector (raw counts, watts, SWR) beside the tuner's own meter, every ~0.5 s
 struct TuneResult {
     std::optional<atu::Atu::TuneOutcome> outcome; std::string why_not, stop; double max_fwd_w = 0, last_fwd_w = 0; std::optional<double> last_swr;
@@ -59,9 +63,13 @@ struct BridgeBurst {
     bool ok = false;                     // the burst ran its full length
     std::string stop, why_not; bool unkey_failed = false;
     double seconds = 0, fwd_w = 0, rev_w = 0, swr = 0, rev_mv = 0; double adc_rev = 0; int samples = 0;   // averaged over the settled part of the burst
+    double raw_fwd_w = 0;                // the same forward reading without the meter correction (PaCal::scale)
+    double atu_fwd_w = 0, atu_rev_w = 0, atu_swr = 0; int atu_samples = 0;   // the tuner's own meter, averaged (poll_atu only)
 };
 inline constexpr double kBridgeMaxW = 50.0;            // the factory's null power; this command only (user OK 2026-11-28; every other test carrier stays at 30 W)
 inline constexpr double kBridgeMaxS = 4.0;
+inline constexpr double kTrimWarn = 0.15;          // an over that needs more than this power correction is reported (antenna or calibration)
+inline constexpr double kHoldMaxW = 30.0, kHoldMaxS = 15.0;   // a longer steady carrier (meter checks against an external voltmeter, user 2026-11-29): 30 W at most, 15 s
 inline double rev_millivolts(double adc) { return adc / 4096.0 * 2500.0; }   // PowerSDR ReadRefPowerVolts: count / 4096 * 2.5 V
 inline constexpr double kLoadSwrMargin = 0.4;   // the saved-setting check: our SWR at most this above the band's reading on a good load
 
@@ -136,6 +144,7 @@ struct CwResult {
 };
 
 struct SendResult {
+    double cal_error = 0;                // measured / calibrated drive level - 1 (+0.2: the band gave 20 % more than calibrated); warned past kTrimWarn
     bool sent = false, unkey_failed = false, estimated_drive = false; std::string why_not, stop; double limited_to_w = 0;   // > 0: sent at the band's drive ceiling (this many W), below the power asked
     double slot_utc = 0, late_s = 0, max_fwd_w = 0, mean_fwd_w = 0, drive = 0, k = 0; std::optional<double> swr;
     double unkeyed_utc = 0;              // when the gate dropped MOX (the system clock, for timing what follows)
@@ -170,9 +179,17 @@ public:
     double k_estimate(int band, int* from = nullptr) const;
     double test_cap(int band) const;                              // tunes, drive ramps and test tones: 30 W by the measured level (the table's 30 W without one)
     double drive_cap(int band) const;                             // the drive ceiling on this band (110 W by the measured level, else the table's 100 W; <= kAbsoluteMaxDrive)
-    const std::map<int, double>& all_k() const { return k_; }
+    std::map<int, double> all_k() const;                  // the level at kRefW per calibrated band (old tx-drive.txt form)
     void set_all_k(const std::map<int, double>& k) { for (auto& [b, v] : k) set_k(b, v); }
-    void set_k(int band, double k);
+    // The meter correction per band (txm::PaCal::scale; meter-scale.txt), kept across re-arming. Set it before transmitting, as the drive levels.
+    void set_meter_scale(const txm::ScaleTable& s) { scale_ = s; cal_.meter.scale = s; }
+    const txm::ScaleTable& meter_scale() const { return scale_; }
+    void set_k(int band, double k);                       // one level (the old single figure): a single point at kRefW
+    // Drive levels at several powers (the calibration file, cal::Band::drive): the drive for P watts uses the level interpolated at P.
+    void set_drive(int band, const std::vector<cal::DrivePoint>& points);
+    void set_calibration(const cal::Calibration& c);      // every band's drive points and meter correction
+    double k_at(int band, double watts) const;            // 0 if the band is not calibrated
+    static constexpr double kRefW = 30.0;                 // k_for(band) = the level at 30 W (what the old single figure was learned at)
     atu::Memory& memory() { return mem_; }
 
     // 2 W (<= 15) single-tone ramp: from 1/10 of the table's 1 W drive, +2 dB / 200 ms, settles, holds 0.5 s at the target; stops on: no power at the 1 W
@@ -226,7 +243,8 @@ public:
     bool set_atu_relays(int ind, int cap, bool hiz, const LogFn& log = {});
     // One bridge-null burst: a steady carrier of `power_w` (1..kBridgeMaxW) for `seconds` (1..kBridgeMaxS) on `mhz` into a load on o.tx_ant, from the band's
     // MEASURED drive (refused without one). The gate: forward <= 1.2 x power (1.4 x at once), reflected <= 0.4 x power, SWR <= max_swr (1.5..4.0).
-    BridgeBurst bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p = {});
+    // poll_atu: also read the tuner's forward / reflected / SWR every 0.5 s (no RF of its own). Up to kHoldMaxS seconds when power_w <= kHoldMaxW.
+    BridgeBurst bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p = {}, bool poll_atu = false);
     // Our PA meter's SWR on a good 50 ohm load, per band (Calibrate with a load; 0 = not measured). The saved-setting check then wants our reading
     // within kLoadSwrMargin of it: the tuner's own meter barely sees a moderate mismatch (60 m 2026-11-28: tuner 1.00..1.32 while ours read 2.86
     // against 1.44 on the load, and overs tripped at SWR 3.0).
@@ -248,7 +266,7 @@ private:
     SendResult send_impl(double dial_mhz, FtPrepared&& f, tx::Parity parity, double power_w, const Options& o, const ProgressFn& p, const LogFn& log, double min_lead_s);
     std::optional<atu::Status> atu_report_locked();               // the same, for callers already holding op_
     std::array<double, txm::kBands> load_swr_{};
-    Flex& fx_; PcmFactory pcm_; atu::Clock clk_; std::function<double()> utc_; txs::TxCal cal_; atu::Atu atu_; atu::Memory mem_; std::map<int, double> k_;
+    Flex& fx_; PcmFactory pcm_; atu::Clock clk_; std::function<double()> utc_; txs::TxCal cal_; atu::Atu atu_; atu::Memory mem_; std::array<std::vector<cal::DrivePoint>, txm::kBands> drive_{}; txm::ScaleTable scale_{};
     std::atomic<bool> armed_{false}, busy_{false}, keyed_{false}, abort_{false}, retired_{false}; std::mutex op_; std::function<void(bool, double)> key_hook_; std::function<void(const std::string&)> trip_hook_; mutable std::mutex tap_m_; std::shared_ptr<txo::IqTap> tap_;
     void note_stop(const std::string& s) { if (trip_hook_ && is_safety_stop(s)) { try { trip_hook_(s); } catch (...) {} } }
     struct KeyHook { const std::function<void(bool, double)>& h; explicit KeyHook(const std::function<void(bool, double)>& f, double below_hz = 0) : h(f) { if (h) h(true, below_hz); } ~KeyHook() { if (h) try { h(false, 0); } catch (...) {} } };   // declared before the TxGate: its end runs after the unkey

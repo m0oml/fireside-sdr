@@ -50,7 +50,7 @@ void TxControl::arm(const std::vector<uint8_t>& now, const std::vector<uint8_t>&
     }
     auto c = txs::from_image(now); if (!c.valid) throw std::runtime_error("transmit calibration: " + c.problem);
     txs::write_bias(fx_, c, log);
-    cal_ = std::move(c); armed_ = true;
+    cal_ = std::move(c); cal_.meter.scale = scale_; armed_ = true;
     say(log, "transmit armed: EEPROM identical to the backup, PA bias set from it");
 }
 void TxControl::arm_from_radio(const std::vector<uint8_t>& backup, const LogFn& log) {
@@ -74,7 +74,19 @@ TxControl::BackupSaved TxControl::backup_eeprom(const std::string& dir, const Lo
 void TxControl::disarm() { armed_ = false; abort_ = true; std::lock_guard<std::mutex> l(op_); armed_ = false; forget_prep(); }   // waits for a running operation (it sees abort_ and unkeys)
 void TxControl::retire() { retired_ = true; disarm(); }
 
-double TxControl::k_for(int band) const { auto it = k_.find(band); return it != k_.end() ? it->second : 0.0; }
+double TxControl::k_at(int band, double watts) const {
+    if (band < 0 || band >= txm::kBands) return 0; cal::Band b; b.drive = drive_[size_t(band)]; return cal::k_at(b, watts);
+}
+double TxControl::k_for(int band) const { return k_at(band, kRefW); }
+std::map<int, double> TxControl::all_k() const { std::map<int, double> m; for (int b = 0; b < txm::kBands; ++b) if (k_for(b) > 1000) m[b] = k_for(b); return m; }
+void TxControl::set_drive(int band, const std::vector<cal::DrivePoint>& points) {
+    if (band < 0 || band >= txm::kBands) return; cal::Band b; b.drive = points; if (cal::transmit_ready(b)) drive_[size_t(band)] = points; else drive_[size_t(band)].clear();
+}
+void TxControl::set_calibration(const cal::Calibration& c) {
+    txm::ScaleTable sc{};
+    for (int b = 0; b < txm::kBands; ++b) { set_drive(b, c.bands[size_t(b)].drive); sc[size_t(b)] = c.bands[size_t(b)].meter; }
+    set_meter_scale(sc);
+}
 double TxControl::k_estimate(int band, int* from) const {
     if (from) *from = -1;
     if (k_for(band) > 1000) { if (from) *from = band; return k_for(band); }
@@ -96,7 +108,7 @@ std::map<int, double> parse_drive_text(const std::string& text) {
 std::string drive_text(const std::map<int, double>& k) {
     std::ostringstream o; for (auto& [b, v] : k) o << "band=" << txm::band_name(b) << " k=" << long(std::lround(v)) << "\n"; return o.str();
 }
-void TxControl::set_k(int band, double k) { if (band >= 0 && band < txm::kBands && k > 1000) k_[band] = k; }
+void TxControl::set_k(int band, double k) { if (band >= 0 && band < txm::kBands && k > 1000) drive_[size_t(band)] = {{kRefW, k}}; }
 
 std::string TxControl::lines_ready(double mhz) {
     std::shared_ptr<TxLines> l; { std::lock_guard<std::mutex> g(lines_m_); l = lines_; }
@@ -119,14 +131,14 @@ bool TxControl::prepare_cw(double mhz, int ant) {
 }
 
 double TxControl::test_cap(int band) const {     // tunes, drive ramps and test tones (15 W at most): the hard clamp stays at 30 W, as during bring-up
-    const double k = k_estimate(band);
+    const double k = k_for(band) > 1000 ? k_at(band, 30.0) : k_estimate(band);
     return std::min(drive_cap(band), k > 1000 ? std::sqrt(30.0 / k) : txs::drive_for_watts(cal_, band, 30.0));
 }
 double TxControl::drive_cap(int band) const {
     // The drive ceiling for any over on this band: kMaxWatts + 10 % (room for the closed loop) by the band's MEASURED drive level when there is one,
     // else the EEPROM table's 100 W drive (it reads ~5-10 dB low on this radio: that gives far less than 100 W). Never above kAbsoluteMaxDrive,
     // which ToneSource enforces again whatever is asked.
-    const double k = k_for(band);
+    const double k = k_at(band, txs::kMaxWatts);                                       // the level nearest 100 W (never extrapolated: a compressing PA then gives less)
     const double d = k > 1000 ? std::sqrt(1.1 * txs::kMaxWatts / k) : txs::drive_for_watts(cal_, band, 100.0);
     return std::min(d, txs::kAbsoluteMaxDrive);
 }
@@ -135,9 +147,11 @@ RampResult TxControl::ramp(double mhz, double target_w, const Options& o, const 
     if (!armed_) { r.stop = "transmit is not armed"; return r; }
     const int band = txm::band_of(mhz * 1e6);
     if (band < 0) { r.stop = "outside the amateur bands"; return r; }
-    if (!(target_w > 0) || target_w > 15) { r.stop = "ramp target must be 0..15 W"; return r; }   // 15 W (user 2026-11-19: test tones)
+    const double max_w = o.calibration ? kBridgeMaxW : 15.0;                     // 15 W (user 2026-11-19: test tones); 50 W only for firesidecal into a dummy load
+    if (!(target_w > 0) || target_w > max_w) { r.stop = o.calibration ? "ramp target must be 0..50 W" : "ramp target must be 0..15 W"; return r; }
     if (!(hold_s > 0) || hold_s > 10) { r.stop = "hold must be 0..10 s"; return r; }
-    const double d1w = txs::drive_for_watts(cal_, band, 1.0), dcap = test_cap(band);
+    // the drive ceiling: 30 W for test tones; for calibration the band's over ceiling (the gate still unkeys above 1.3 x the target, the loop above 1.5 x)
+    const double d1w = txs::drive_for_watts(cal_, band, 1.0), dcap = o.calibration && target_w > 15 ? drive_cap(band) : test_cap(band);
     if (o.tx_ant < 1 || o.tx_ant > 3) { r.stop = "transmit antenna must be ANT1..ANT3"; return r; }
     if (auto why = lines_ready(mhz); !why.empty()) { r.stop = why; return r; }
     prepare(mhz, 1, o.tx_ant);
@@ -145,13 +159,16 @@ RampResult TxControl::ramp(double mhz, double target_w, const Options& o, const 
     src.set_correction(cal_.image_gain[size_t(band)], cal_.image_phase[size_t(band)]);
     txo::Stream st(pcm_(o.rate), src); clk_.sleep(0.3);
     if (st.failed()) { r.stop = "the I/Q stream failed to start"; return r; }
-    GateConfig gc; gc.max_key_s = (target_w > 5 ? 10.0 : 6.0) + hold_s; gc.max_fwd_w = std::min(22.5, std::max(1.0, 2 * target_w)); gc.max_swr = 3.0; gc.swr_min_fwd_w = 0.5;
+    GateConfig gc; gc.max_key_s = (target_w > 5 ? 10.0 : 8.0) + hold_s; gc.max_fwd_w = target_w > 15 ? 1.3 * target_w : std::min(22.5, std::max(1.0, 2 * target_w)); gc.max_swr = 3.0; gc.swr_min_fwd_w = 0.5;   // 8 s at 5 W or less: after the bridge re-null (2026-11-29) the 2 W ramps ran out of time just short
     KeyHook kh(key_hook_);
     TxGate gate(fx_, gc, clk_); gate.arm(); std::string why;
     if (!gate.key("drive ramp", gc.max_key_s, &why)) { r.stop = why; r.unkey_failed = gate.unkey_failed(); note_stop(why); return r; }
     keyed_ = true; src.set_keyed(true);
-    const double step = std::pow(10.0, 0.1), t0 = clk_.now(); double drive = d1w / 10, hold = -1, next = 0.2, last_step = 0, last_trim = 0, kmax = 0, cmp_t = -1;
-    MeterCompare cmp_; bool cmp_pending = false;
+    const double kq = k_for(band) > 1000 ? k_at(band, target_w) : k_estimate(band);                                                // a measured drive level: start near a quarter of the target (was ~3 s of nothing)
+    const double start = kq > 1000 ? std::min(std::max(d1w / 10, std::sqrt(0.25 * target_w / kq)), dcap) : d1w / 10;
+    const double step = std::pow(10.0, 0.1), t0 = clk_.now(); double d1w_since = -1, drive = start, hold = -1, next = 0.2, last_step = 0, last_trim = 0, kmax = 0, cmp_t = -1;
+    MeterCompare cmp_; bool cmp_pending = false; double hk = 0, hw = 0, hs = 0; int hn = 0, hsn = 0;   // the hold's averages (firesidecal's drive points)
+    struct Trace { double t, drive, fwd; }; std::vector<Trace> trace; double trace_t = -1;   // what the ramp did, logged when it does not reach the target
     auto now = [&] { return clk_.now() - t0; };
     src.set_target(drive);
     while (gate.keyed()) {
@@ -161,6 +178,7 @@ RampResult TxControl::ramp(double mhz, double target_w, const Options& o, const 
         try { af = int(fx_.get("RDAL_OP_READ_PA_ADC", txm::kAdcFwd)); ar = int(fx_.get("RDAL_OP_READ_PA_ADC", txm::kAdcRev)); rd = txm::read(cal_.meter, band, af, ar); }
         catch (const std::exception& e) { gate.unkey(std::string("meter read failed: ") + e.what()); break; }
         r.max_fwd_w = std::max(r.max_fwd_w, rd.fwd_w); if (p) p({now(), src.level(), rd});
+        if (now() - trace_t >= 0.2) { trace.push_back({now(), src.level(), rd.fwd_w}); trace_t = now(); }
         if (hold >= 0) {                                                               // meter comparison (no RF of its own: report requests only)
             if (now() - cmp_t >= 0.5) {
                 if (cmp_pending) { MeterCompare c = cmp_; const auto& a = atu_.status(); c.atu_fwd_w = a.fwd_w; c.atu_rev_w = a.rev_w; c.atu_swr = a.swr; r.compare.push_back(c); }
@@ -170,12 +188,16 @@ RampResult TxControl::ramp(double mhz, double target_w, const Options& o, const 
         }
         gate.report(rd); gate.tick(); if (!gate.keyed()) break;
         if (rd.fwd_w > 1.5 * target_w) { gate.unkey("forward power above 1.5 x the target"); break; }
-        if (drive >= d1w * 0.999 && r.max_fwd_w < 0.005) { gate.unkey("under 5 mW at the table's 1 W drive point: wrong channel, sign or path"); break; }
+        if (drive >= d1w * 0.999 && d1w_since < 0) d1w_since = now();                  // judged only after 0.6 s there: a ramp may now START at that drive (the meter lags)
+        if (d1w_since >= 0 && now() - d1w_since >= 0.6 && r.max_fwd_w < 0.005) { gate.unkey("under 5 mW at the table's 1 W drive point: wrong channel, sign or path"); break; }
         if (rd.fwd_w >= 0.05 && src.level() > 0 && now() - last_step >= 0.15) kmax = std::max(kmax, rd.fwd_w / (src.level() * src.level()));
         // Near the target the meter lags (~one 0.2 s step on the radio): there wait long enough for it, then go to the target in proportion;
         // hold only within +-10 %, and trim towards the target while holding (the 15 W test tone held at 18-20 W before, 2026-11-19).
         const double settle = rd.fwd_w > 0.25 * target_w ? 0.45 : 0.2, since = now() - last_step;
         if (hold < 0 && since >= settle && rd.fwd_w >= 0.9 * target_w && rd.fwd_w <= 1.1 * target_w) { hold = now() + hold_s; last_trim = now(); }
+        if (hold >= 0 && now() - last_trim >= 0.25 && src.level() > 0 && rd.fwd_w >= 0.85 * target_w && rd.fwd_w <= 1.15 * target_w) {   // settled since the last trim (the meter lags)
+            hk += rd.fwd_w / (src.level() * src.level()); hw += rd.fwd_w; ++hn; if (rd.swr) { hs += *rd.swr; ++hsn; }
+        }
         if (hold >= 0 && now() >= hold) { r.reached = true; gate.unkey("ramp finished at the target"); break; }
         if (hold < 0 && now() >= next && since >= settle) {
             const double ratio = rd.fwd_w > 0.3 ? target_w / rd.fwd_w : 1e9;      // power still to go (meaningless below 0.3 W)
@@ -188,9 +210,15 @@ RampResult TxControl::ramp(double mhz, double target_w, const Options& o, const 
         clk_.sleep(0.05);
     }
     src.set_keyed(false); gate.ensure_unkeyed(2.0); keyed_ = false;   // a failed unkey: keep trying for 2 s before reporting it
+    if (hn > 0) { r.hold_k = hk / hn; r.hold_fwd_w = hw / hn; } if (hsn > 0) r.hold_swr = hs / hsn;
     r.stop = gate.last_unkey_reason(); r.seconds = now(); r.k = kmax; r.unkey_failed = gate.unkey_failed(); note_stop(r.stop);
-    if (r.reached && kmax > 1000) set_k(band, kmax);
+    // r.k is reported; the caller decides whether it becomes calibration (only firesidecal writes it: user 2026-11-29)
     char m[160]; std::snprintf(m, sizeof m, "ramp: %s, max %.2f W, %.0f W per drive^2", r.stop.c_str(), r.max_fwd_w, kmax); say(log, m);
+    if (!r.reached && !trace.empty()) {                                              // why it did not settle within +-10 % of the target in time
+        std::string t = "ramp trace (target " + std::to_string(target_w).substr(0, 4) + " W; t s / drive / fwd W):";
+        for (const auto& x : trace) { char b[48]; std::snprintf(b, sizeof b, " %.1f/%.4f/%.2f", x.t, x.drive, x.fwd); t += b; }
+        say(log, t);
+    }
     for (const auto& c : r.compare) {
         char x[240]; auto f = [](const std::optional<double>& v, const char* fmt) { char b[24]; if (!v) return std::string("-"); std::snprintf(b, sizeof b, fmt, *v); return std::string(b); };
         std::snprintf(x, sizeof x, "meter %.1f s: ours adc fwd %d rev %d = %.2f W / %.2f W, SWR %.2f | tuner %s W / %s W, SWR %s", c.t, c.adc_fwd, c.adc_rev, c.fwd_w, c.rev_w, c.swr,
@@ -210,12 +238,12 @@ TuneResult TxControl::tune(double mhz, double power_w, double threshold, const O
     if (!atu::threshold_request(threshold)) { r.why_not = "the tuner only knows thresholds 1.1, 1.3, 1.5, 1.7, 2.0, 2.5, 3.0"; return r; }
     // The drive: this band's measured level if there is one; otherwise the EEPROM power table, which on 20 m gave ~5 dB LESS than the power it names
     // (so a first tune on a new band errs low; the tuner says "no RF" if it is too little). A measurement needs a match, so the first tune comes first.
-    int from = -1; const double k = k_estimate(band, &from), dcap = test_cap(band);
+    int from = -1; const double k = k_for(band) > 1000 ? (from = band, k_at(band, power_w)) : k_estimate(band, &from), dcap = test_cap(band);
     const double drive = k > 1000 ? std::sqrt(power_w / k) : txs::drive_for_watts(cal_, band, power_w);
     r.estimated_drive = from != band;
     if (!(drive > 0)) { r.why_not = "no drive for this band"; return r; }
-    if (r.estimated_drive && from >= 0) say(log, std::string("no measured drive on ") + txm::band_name(band) + ": using " + txm::band_name(from) + "'s measured level; press Measure drive after a good tune");
-    else if (r.estimated_drive) say(log, std::string("no measured drive on ") + txm::band_name(band) + ": using the EEPROM power table (errs low); press Measure drive after a good tune");
+    if (r.estimated_drive && from >= 0) say(log, std::string("no drive calibration on ") + txm::band_name(band) + ": tuning with " + txm::band_name(from) + "'s level; run firesidecal for this band after a good tune");
+    else if (r.estimated_drive) say(log, std::string("no measured drive on ") + txm::band_name(band) + ": tuning with the EEPROM power table (errs low); run firesidecal for this band");
     if (drive > dcap) { r.why_not = "the drive for this power is above the tune ceiling (30 W)"; return r; }
     if (auto why = lines_ready(mhz); !why.empty()) { r.why_not = why; return r; }
     prepare(mhz, 1, o.tx_ant);                                    // the band's transmit antenna: set before keying, never while keyed
@@ -355,17 +383,17 @@ std::optional<atu::Status> TxControl::atu_report() {              // never along
     return atu_report_locked();
 }
 
-BridgeBurst TxControl::bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p) { forget_prep();
+BridgeBurst TxControl::bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p, bool poll_atu) { forget_prep();
     std::lock_guard<std::mutex> l(op_); BridgeBurst r; Busy b(*this);
     if (!armed_) { r.why_not = "transmit is not armed"; return r; }
     const int band = txm::band_of(mhz * 1e6);
     if (band < 0) { r.why_not = "outside the amateur bands"; return r; }
     if (!(power_w >= 1) || power_w > kBridgeMaxW) { r.why_not = "bridge-null power must be 1..50 W"; return r; }
-    if (!(seconds >= 1) || seconds > kBridgeMaxS) { r.why_not = "a burst lasts 1..4 s"; return r; }
+    if (!(seconds >= 1) || seconds > (power_w <= kHoldMaxW ? kHoldMaxS : kBridgeMaxS)) { r.why_not = power_w <= kHoldMaxW ? "a carrier of 30 W or less lasts 1..15 s" : "a burst over 30 W lasts 1..4 s"; return r; }
     if (!(max_swr >= 1.5) || max_swr > 4.0) { r.why_not = "the SWR limit must be 1.5..4.0"; return r; }
     if (o.tx_ant < 1 || o.tx_ant > 3) { r.why_not = "transmit antenna must be ANT1..ANT3"; return r; }
-    const double k = k_for(band);
-    if (!(k > 1000)) { r.why_not = std::string("no measured drive on ") + txm::band_name(band) + ": run Measure drive (or Calibrate with a load) first"; return r; }
+    const double k = k_at(band, power_w);
+    if (!(k > 1000)) { r.why_not = std::string("no drive calibration on ") + txm::band_name(band) + ": run firesidecal first"; return r; }
     const double drive = std::sqrt(power_w / k), cap = std::min(std::sqrt(1.1 * kBridgeMaxW / k), txs::kAbsoluteMaxDrive);
     if (drive > cap) { r.why_not = "the drive for this power is above the ceiling"; return r; }
     if (auto why = lines_ready(mhz); !why.empty()) { r.why_not = why; return r; }
@@ -380,7 +408,8 @@ BridgeBurst TxControl::bridge_burst(double mhz, double power_w, double seconds, 
     if (abort_) { r.why_not = "stopped before keying"; return r; }
     if (!gate.key("bridge null burst", gc.max_key_s, &why)) { r.why_not = why; r.unkey_failed = gate.unkey_failed(); note_stop(why); return r; }
     keyed_ = true; src.set_keyed(true);
-    const double t0 = clk_.now(); double sf = 0, sr = 0, sa = 0, ss = 0; int n = 0, ns = 0;
+    const double t0 = clk_.now(); double sf = 0, sr = 0, sa = 0, ss = 0, sraw = 0, af_sum = 0, ar_sum = 0, as_sum = 0, atu_t = -1; int n = 0, ns = 0, na = 0; bool atu_pending = false;
+    txm::PaCal bare = cal_.meter; bare.scale = {};                                   // the same reading without the meter correction
     while (gate.keyed()) {
         if (abort_) { gate.unkey("aborted"); break; }
         if (st.failed()) { gate.unkey("the I/Q stream failed"); break; }
@@ -390,13 +419,21 @@ BridgeBurst TxControl::bridge_burst(double mhz, double power_w, double seconds, 
         if (p) p({clk_.now() - t0, src.level(), rd});
         gate.report(rd); gate.tick(); if (!gate.keyed()) break;
         const double t = clk_.now() - t0;
-        if (t >= std::min(1.0, seconds / 2)) { sf += rd.fwd_w; sr += rd.rev_w; sa += ar; ++n; if (rd.swr) { ss += *rd.swr; ++ns; } }   // after the soft start: settled
+        if (t >= std::min(1.0, seconds / 2)) { sf += rd.fwd_w; sr += rd.rev_w; sa += ar; sraw += txm::read(bare, band, af, ar).fwd_w; ++n; if (rd.swr) { ss += *rd.swr; ++ns; } }   // after the soft start: settled
+        if (poll_atu && t >= 1.0) {                                                   // the tuner's meter: report requests only (as the ramp's comparison)
+            if (t - atu_t >= 0.5) {
+                if (atu_pending) { const auto& a = atu_.status(); if (a.fwd_w && a.swr) { af_sum += *a.fwd_w; ar_sum += a.rev_w.value_or(0); as_sum += *a.swr; ++na; } }
+                atu_t = t; atu_pending = true;
+                try { atu_.drain(); atu_.clear_meter(); atu_.send(atu::FWD_PWR); atu_.send(atu::REV_PWR); atu_.send(atu::SWR); } catch (const std::exception&) { atu_pending = false; }
+            } else { try { atu_.poll(5); } catch (const std::exception&) {} }
+        }
         if (t >= seconds) { gate.unkey("burst finished"); break; }
         clk_.sleep(0.05);
     }
     src.set_keyed(false); gate.ensure_unkeyed(2.0); keyed_ = false;
     r.stop = gate.last_unkey_reason(); r.unkey_failed = gate.unkey_failed(); r.seconds = clk_.now() - t0; note_stop(r.stop);
-    if (n > 0) { r.fwd_w = sf / n; r.rev_w = sr / n; r.adc_rev = sa / n; r.rev_mv = rev_millivolts(r.adc_rev); r.samples = n; }
+    if (n > 0) { r.fwd_w = sf / n; r.rev_w = sr / n; r.adc_rev = sa / n; r.rev_mv = rev_millivolts(r.adc_rev); r.samples = n; r.raw_fwd_w = sraw / n; }
+    if (na > 0) { r.atu_fwd_w = af_sum / na; r.atu_rev_w = ar_sum / na; r.atu_swr = as_sum / na; r.atu_samples = na; }
     if (ns > 0) r.swr = ss / ns;
     r.ok = r.stop == "burst finished" && n > 0;
     return r;
@@ -481,8 +518,9 @@ SendResult TxControl::send_impl(double mhz, FtPrepared&& f, tx::Parity parity, d
     auto buf = std::move(f.buf);
 
     // drive: measured level, else the EEPROM table (errs low); the closed loop below trims it either way
-    const double k = k_for(band), dcap = drive_cap(band);
-    double drive = k > 1000 ? std::sqrt(power_w / k) : txs::drive_for_watts(cal_, band, power_w); r.estimated_drive = !(k > 1000);
+    const double k = k_at(band, power_w), dcap = drive_cap(band);
+    if (!(k > 1000)) return no(std::string(txm::band_name(band)) + " is not calibrated for transmit: run firesidecal (into a dummy load)");   // no estimates (user 2026-11-29)
+    double drive = std::sqrt(power_w / k);
     if (!(drive > 0)) return no("no usable drive for this power on this band");
     if (drive > dcap) {                                              // more than the band's drive ceiling allows: send at the ceiling, never above it
         const double was = power_w; drive = dcap; if (k > 1000) power_w = std::max(1.0, dcap * dcap * k);
@@ -535,7 +573,10 @@ SendResult TxControl::send_impl(double mhz, FtPrepared&& f, tx::Parity parity, d
     r.stop = gate.last_unkey_reason(); r.unkey_failed = gate.unkey_failed(); r.drive = drive; note_stop(r.stop);
     if (n_fwd > 3) {
         r.mean_fwd_w = sum_fwd / n_fwd; r.k = r.mean_fwd_w / (drive * drive);
-        if (r.sent && (!r.swr || *r.swr < 2.5)) set_k(band, k > 1000 ? 0.7 * k + 0.3 * r.k : r.k);   // the band's drive level learns from every clean over
+        // No learning (user 2026-11-29: calibration is only changed by firesidecal). An over that needed a big trim is said: antenna or calibration.
+        if (r.sent && k > 1000) { r.cal_error = r.k / k - 1.0;
+            if (std::fabs(r.cal_error) > kTrimWarn) { char w[200]; std::snprintf(w, sizeof w, "this over needed %+.0f %% power trim on %s: check the antenna, or recalibrate this band (firesidecal)",
+                                                                              100.0 * -r.cal_error, txm::band_name(band)); say(log, w); } }
     }
     char m[200]; std::snprintf(m, sizeof m, "%s %s: %s, %.1f W (set %.1f W)%s", label, text.c_str(), r.stop.c_str(), r.mean_fwd_w, power_w, r.late_s > 0 ? " (joined late)" : ""); say(log, m);
     return r;
@@ -553,7 +594,7 @@ VoiceResult TxControl::voice(double mhz, IAudioIn& in, const std::function<bool(
     if (band < 0 || txm::band_of(mhz * 1e6 + (v.lsb ? -3000.0 : 3000.0)) != band) return no("outside the amateur bands");
     if (!(v.peak_w >= 1 && v.peak_w <= txs::kMaxWatts)) return no("peak power must be 1..100 W");
     if (!(v.max_key_s > 0 && v.max_key_s <= 600)) return no("time-out must be 1..600 s");
-    const double k = k_for(band); if (!(k > 1000)) return no("no measured drive level on this band: press Measure drive first");
+    const double k = k_at(band, v.peak_w); if (!(k > 1000)) return no("this band is not calibrated for transmit: run firesidecal");
     const double ceiling = v.chain.iq_limiter.ceiling, dcap = drive_cap(band);
     double peak_w = v.peak_w;
     double drive = std::sqrt(peak_w / k) / ceiling;                            // full-scale processed audio (= the ceiling) -> peak_w
@@ -635,10 +676,11 @@ VoiceResult TxControl::voice_fm(double mhz, IAudioIn& in, const std::function<bo
     if (!(v.peak_w >= 1 && v.peak_w <= txs::kMaxWatts)) return no("FM power must be 1..100 W");
     if (!(v.max_key_s > 0 && v.max_key_s <= 600)) return no("time-out must be 1..600 s");
     if (!(v.o.rate >= 48000 && v.o.rate <= 384000)) return no("FM needs a stream rate of 48 kHz or more");
-    const double k = k_for(band); if (!(k > 1000)) return no("no measured drive level on this band: press Measure drive first");
+    if (!(k_for(band) > 1000)) return no("this band is not calibrated for transmit: run firesidecal");
     // FM: a constant envelope at amplitude 1, drive -> power_w. AM: the envelope peak (1 + depth) is amplitude 1, so the drive gives the PEAK power;
     // the carrier (amplitude 1 / (1 + depth)) then has v.peak_w. power_w below is the power the gate and the meter work with (FM carrier, AM peak).
     const double pep_per_carrier = am ? (1 + kAmDepth) * (1 + kAmDepth) : 1.0;
+    const double k = k_at(band, v.peak_w * pep_per_carrier);
     const double dcap = drive_cap(band); double power_w = v.peak_w * pep_per_carrier, drive = std::sqrt(power_w / k);
     if (!(drive > 0)) return no("no usable drive for this power on this band");
     if (drive > dcap) {
@@ -777,7 +819,7 @@ CwResult TxControl::cw(double mhz, ICwKeys& keys, const CwOptions& c, const Prog
     if (!(c.max_over_s > 0 && c.max_over_s <= 1800) || !(c.max_keydown_s >= 1 && c.max_keydown_s <= 60)) return no("bad time limits");
     if (!(c.o.rate >= 8000 && c.o.rate <= 384000)) return no("bad stream rate");
     for (char ch : c.text) if (!(std::isalnum(static_cast<unsigned char>(ch)) || std::strchr(" .,?/=+-", ch))) return no(std::string("cannot send '") + ch + "' in Morse");
-    const double k = k_for(band); if (!(k > 1000)) return no("no measured drive level on this band: press Measure drive first");
+    const double k = k_at(band, c.power_w); if (!(k > 1000)) return no("this band is not calibrated for transmit: run firesidecal");
     double power_w = c.power_w, drive = std::sqrt(power_w / k); const double dcap = drive_cap(band);
     if (!(drive > 0)) return no("no usable drive for this power on this band");
     if (drive > dcap) {

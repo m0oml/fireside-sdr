@@ -24,9 +24,20 @@ inline constexpr int kAdcSupply = 2, kAdcTemp = 4;                // FLEX-5000 (
 inline double supply_volts(int adc) { return adc / 4096.0 * 2.5 * 11.0; }
 inline double pa_temp_c(int adc) { return 301.0 - adc / 4096.0 * 2.5 * 1000.0 / 2.2; }
 
+// One band's meter correction: x `scale` at an uncorrected forward reading of `at_w` watts, varying as (reading / at_w)^-slope. at_w 0: a fixed
+// factor. scale 0 (or out of kScaleMin..kScaleMax): none. Kept in ~/.config/fireside/meter-scale.txt ("band=40m scale=1.5947 at=18.75 slope=0.0486").
+struct ScaleFix { double scale = 0, at_w = 0, slope = 0; };
+inline constexpr double kScaleMin = 0.5, kScaleMax = 2.0;         // a correction outside this is refused: something else is wrong
+inline constexpr double kDefaultSlope = 0.0573;                   // mean of 160 / 80 / 40 m (2026-11-29), for bands measured at one power only
+double scale_for(const ScaleFix& f, double raw_fwd_w);            // the factor at this uncorrected reading: 1 when there is no (valid) correction
+using ScaleTable = std::array<ScaleFix, kBands>;
 struct PaCal {
     std::array<std::array<double, 6>, kBands> bridge{};           // volts at the six reference powers
     std::array<double, kBands> rev_corr{};                        // reflected-power factor
+    // A correction made in Fireside (never written to the EEPROM): forward AND reflected watts x the band's factor, so the SWR is unchanged.
+    // Needed after the PA bridge was re-nulled (C45, 2026-11-29): the null moved the detector away from the factory table, by an amount that also
+    // depends on the power (about 13 % more correction at 3 W than at 30 W, measured with a true-RMS voltmeter on 160, 80 and 40 m). See ScaleFix.
+    ScaleTable scale{};
     bool valid = false; std::string problem;                      // invalid: no meter (never guess calibration)
     static PaCal from_eeprom(const Decoded& d);                   // needs "PA bridge" and "PA SWR" with good pointers and checksums
 };
@@ -35,4 +46,6 @@ double watts(const PaCal& c, int band, int adc);                  // forward or 
 struct Reading { double fwd_w = 0, rev_w = 0; std::optional<double> swr; };   // swr nullopt: too little power to judge (both <= 1 W)
 // Forward / reflected watts and SWR (capped at 25) for one pair of ADC readings.
 Reading read(const PaCal& c, int band, int adc_fwd, int adc_rev);
+ScaleTable parse_scale_text(const std::string& text);   // "band=10m scale=1.32 [at=13.6] [slope=0.057]" lines; anything out of range or unknown is left as none
+std::string scale_text(const ScaleTable& s);
 }  // namespace fireside::txm

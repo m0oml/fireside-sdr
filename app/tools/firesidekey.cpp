@@ -31,7 +31,10 @@
 #include <cstring>
 #include <iostream>
 #include <fstream>
+#include <vector>
+#include <array>
 #include <thread>
+#include "fireside/calibration.h"
 #include "fireside/atu.h"
 #include "fireside/atu_memory.h"
 #include <cstdlib>
@@ -52,10 +55,23 @@
 using namespace fireside;
 namespace {
 void usage() { std::fputs("usage: firesidekey --fw /dev/fwN --backup TRX.bin (key-test [--seconds S] (no RF, read-only: the KEY jack and PTT) | mic-test [--freq MHZ] [--seconds S] (no RF: mic level + PTT) | atu-report | atu-relays IND CAP HIZ | bias | key-silent --freq MHZ [--seconds S] [--rate HZ] [--alsa DEV] |\n              ramp --freq MHZ --confirm-clear [--target W (<= 5, default 2)] [--hold S (<= 10, default 0.5)] [--tone HZ (default 1000)] [--no-mirror-q (re-test only: mirrored is right)] [--rate HZ] [--alsa DEV] |\n"
+               "              meter-hold --load-connected --freq MHZ [--ant N] [--power W (5, <= 30)] [--seconds S (12, <= 15)] (a steady carrier by the pre-change drive level; ours vs the tuner) |\n"
+               "              meter-ref --load-connected [--ant N] [--power W (20)] [--seconds S (3)] [BAND ...] (the forward meter per band after a bridge null: meter-scale.txt) |\n"
                "              bridge-null --load-connected [--ant N] [--freq MHZ (28.1)] [--power W (50)] [--seconds S (3)] [--max-swr X (3.0)] [--rate HZ] [--alsa DEV])\n", stderr); }
 void say(const std::string& s) { std::printf("%s\n", s.c_str()); std::fflush(stdout); }
 std::vector<uint8_t> read_file(const std::string& p) { std::ifstream in(p, std::ios::binary); if (!in) throw std::runtime_error("cannot read " + p); return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()}; }
 void sleep_s(double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }
+// This radio's calibration file (firesidecal) when there is one; otherwise the older separate files. Returns what was used.
+std::string load_calibration(txc::TxControl& tx, const std::string& cfg, const std::vector<uint8_t>& img) {
+    const auto d = decode_eeprom(img, "TRX");
+    if (d.header_valid && !d.header.serial.empty()) {
+        const std::string p = cfg + "/calibration/" + cal::file_name(d.header.serial); std::ifstream in(p);
+        if (in) { std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); tx.set_calibration(cal::parse(t)); return p; }
+    }
+    { std::ifstream in(cfg + "/tx-drive.txt"); std::string t; if (in) t.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); tx.set_all_k(txc::parse_drive_text(t)); }
+    { std::ifstream in(cfg + "/meter-scale.txt"); std::string t; if (in) { t.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); tx.set_meter_scale(txm::parse_scale_text(t)); } }
+    return cfg + "/tx-drive.txt (older files: run firesidecal to make this radio's calibration file)";
+}
 // Once start-up has run, the reviewed shutdown (MOX 0, standby, PA bias off) runs on every way out, errors included.
 struct ShutdownGuard { Flex& fx; bool armed = false; ~ShutdownGuard() { if (armed) { try { run_steps(fx, shutdown_steps(), say); say("radio back in standby"); } catch (const std::exception& e) { std::fprintf(stderr, "SHUTDOWN FAILED: %s\n", e.what()); } } } };
 void print_status(const atu::Status& s) {
@@ -212,7 +228,7 @@ int main(int argc, char** argv) {
             txc::TxControl tx(fx, [&](double r) { return open_alsa_play(alsa, r, 8, 1024); });
             tx.arm(img, want, say);
             const char* home = std::getenv("HOME"); const std::string drive_file = std::string(home ? home : ".") + "/.config/fireside/tx-drive.txt";
-            { std::ifstream in(drive_file); std::string text; if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); tx.set_all_k(txc::parse_drive_text(text)); }
+            say("calibration: " + load_calibration(tx, drive_file.substr(0, drive_file.rfind('/')), img));
             {   // the ATU (in front of every jack) straight through for a load
                 atu::Atu a(fx); a.drain(); const bool ok = a.set_relays(0, 0, true); say(ok ? "ATU set straight through (ind 0 cap 0, no RF)" : "ATU relays NOT confirmed straight through: continuing, the gate's SWR limit checks the match"); }
             char m[260];
@@ -238,6 +254,69 @@ int main(int argc, char** argv) {
             std::snprintf(m, sizeof m, "bridge null ended after %d burst(s); best %.1f mV", nb, best < 0 ? 0.0 : best); say(m);
             return rc;
         }
+        if (cmd == "meter-hold") {                                    // one steady carrier into a load, for reading an external voltmeter: power from the PRE-CHANGE drive levels
+            if (!load_ok) throw std::invalid_argument("put a 50 ohm load (or a 20 dB+ power attenuator) on the jack, then add --load-connected");
+            const int band = txm::band_of(freq * 1e6); if (band < 0) throw std::invalid_argument("--freq must be inside an amateur band");
+            const double p_w = power_set ? tune_w : 5.0, secs = seconds_set ? seconds : 12.0;
+            if (!(p_w >= 1 && p_w <= txc::kHoldMaxW)) throw std::invalid_argument("--power 1..30 W");
+            if (rate != 48000 && rate != 96000 && rate != 192000) throw std::invalid_argument("--rate 48000, 96000 or 192000");
+            txc::Options o; o.rate = rate; o.tone_hz = tone_hz; o.mirror_q = mirror_q; o.tx_ant = tx_ant;
+            const std::string ant = "ANT" + std::to_string(tx_ant);
+            run_startup(fx, freq, ant, say); down.armed = true; sleep_s(kSettleBeforeAudioS);
+            txc::TxControl tx(fx, [&](double r) { return open_alsa_play(alsa, r, 8, 1024); });
+            tx.arm(img, want, say);
+            const char* home = std::getenv("HOME"); const std::string cfg = std::string(home ? home : ".") + "/.config/fireside";
+            std::string kfile = cfg + "/tx-drive.before-c45-2026-11-29.txt"; { std::ifstream t(kfile); if (!t) kfile = cfg + "/tx-drive.txt"; }
+            { std::ifstream in(kfile); std::string text; if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); tx.set_all_k(txc::parse_drive_text(text)); }
+            { std::ifstream in(cfg + "/meter-scale.txt"); std::string text; if (in) { text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); tx.set_meter_scale(txm::parse_scale_text(text)); } }
+            { atu::Atu a(fx); a.drain(); const bool ok = a.set_relays(0, 0, true); say(ok ? "ATU set straight through (ind 0 cap 0, no RF)" : "ATU relays NOT confirmed straight through: continuing, the gate's SWR limit checks the match"); }
+            char m[300]; std::snprintf(m, sizeof m, "steady carrier %.4f MHz on %s: %.1f W by the drive level in %s (k %.0f), %.0f s", freq, ant.c_str(), p_w, kfile.c_str(), tx.k_for(band), secs); say(m);
+            const auto r = tx.bridge_burst(freq, p_w, secs, bn_swr, o, {}, true);
+            if (r.unkey_failed) { say("!!! THE UNKEY DID NOT GET THROUGH: THE RADIO MAY STILL BE TRANSMITTING. POWER IT OFF NOW."); return 1; }
+            if (!r.why_not.empty()) { say("refused: " + r.why_not); return 1; }
+            std::snprintf(m, sizeof m, "%s: %.1f s. ours %.2f W (uncorrected %.2f W), SWR %.2f | tuner %s", r.ok ? "held" : ("STOPPED (" + r.stop + ")").c_str(), r.seconds, r.fwd_w, r.raw_fwd_w, r.swr,
+                          r.atu_samples ? (std::to_string(r.atu_fwd_w).substr(0, 5) + " W, SWR " + std::to_string(r.atu_swr).substr(0, 4) + " (" + std::to_string(r.atu_samples) + " reads)").c_str() : "no report");
+            say(m); return r.ok ? 0 : 1;
+        }
+        if (cmd == "meter-ref") {                                     // the forward meter re-referenced per band after the bridge was re-nulled (C45): one burst per band, through bridge_burst
+            if (!load_ok) throw std::invalid_argument("put a 50 ohm load (or a 20 dB+ power attenuator) on the jack, then add --load-connected");
+            static constexpr double kRefMhz[txm::kBands] = {1.830, 3.530, 5.357, 7.030, 10.120, 14.050, 18.080, 21.050, 24.900, 28.050, 50.050};   // as Calibrate with a load
+            const double p_w = power_set ? tune_w : 20.0, secs = seconds_set ? seconds : 3.0;
+            if (!(p_w >= 5 && p_w <= 30)) throw std::invalid_argument("--power 5..30 W (default 20)");
+            std::vector<int> bands; for (const auto& b : rest) { const int n = txm::band_from_name(b); if (n < 0) throw std::invalid_argument("unknown band " + b); bands.push_back(n); }
+            if (bands.empty()) for (int b = 0; b < txm::kBands; ++b) bands.push_back(b);
+            if (rate != 48000 && rate != 96000 && rate != 192000) throw std::invalid_argument("--rate 48000, 96000 or 192000");
+            txc::Options o; o.rate = rate; o.tone_hz = tone_hz; o.mirror_q = mirror_q; o.tx_ant = tx_ant;
+            const std::string ant = "ANT" + std::to_string(tx_ant);
+            run_startup(fx, kRefMhz[bands.front()], ant, say); down.armed = true; sleep_s(kSettleBeforeAudioS);
+            txc::TxControl tx(fx, [&](double r) { return open_alsa_play(alsa, r, 8, 1024); });
+            tx.arm(img, want, say);
+            const char* home = std::getenv("HOME"); const std::string cfg = std::string(home ? home : ".") + "/.config/fireside";
+            { std::ifstream in(cfg + "/tx-drive.txt"); std::string text; if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); tx.set_all_k(txc::parse_drive_text(text)); }
+            txm::ScaleTable scale{}; { std::ifstream in(cfg + "/meter-scale.txt"); std::string text; if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); scale = txm::parse_scale_text(text); }
+            const auto before = scale; tx.set_meter_scale({});                                    // measure with the bare factory table
+            { atu::Atu a(fx); a.drain(); const bool ok = a.set_relays(0, 0, true); say(ok ? "ATU set straight through (ind 0 cap 0, no RF)" : "ATU relays NOT confirmed straight through: continuing, the gate's SWR limit checks the match"); }
+            char m[260]; std::snprintf(m, sizeof m, "meter reference on %s: %zu band(s), %.0f W by each band's drive level (measured before the bridge change), %.1f s bursts", ant.c_str(), bands.size(), p_w, secs); say(m);
+            int rc = 0, got = 0;
+            for (int b : bands) {
+                const auto r = tx.bridge_burst(kRefMhz[b], p_w, secs, bn_swr, o);
+                if (r.unkey_failed) { say("!!! THE UNKEY DID NOT GET THROUGH: THE RADIO MAY STILL BE TRANSMITTING. POWER IT OFF NOW."); return 1; }
+                if (!r.why_not.empty()) { std::snprintf(m, sizeof m, "%-4s %.3f MHz: refused: %s", txm::band_name(b), kRefMhz[b], r.why_not.c_str()); say(m); rc = 1; continue; }
+                if (!r.ok || !(r.fwd_w > 1.0)) { std::snprintf(m, sizeof m, "%-4s %.3f MHz: STOPPED: %s (fwd %.1f W): not changed", txm::band_name(b), kRefMhz[b], r.stop.c_str(), r.fwd_w); say(m); rc = 1; continue; }
+                const double sc = p_w / r.fwd_w; const bool sane = sc >= txm::kScaleMin && sc <= txm::kScaleMax;   // r.fwd_w is uncorrected here (scale cleared above)
+                std::snprintf(m, sizeof m, "%-4s %.3f MHz: meter reads %5.1f W for %.0f W -> x%.3f%s   (SWR %.2f, rev %.1f mV)%s", txm::band_name(b), kRefMhz[b], r.fwd_w, p_w, sc,
+                              before[size_t(b)].scale > 0 ? (" (was x" + std::to_string(before[size_t(b)].scale).substr(0, 5) + ")").c_str() : "", r.swr, r.rev_mv, sane ? "" : "  OUT OF RANGE: not saved");
+                say(m);
+                if (sane) { const double keep = before[size_t(b)].slope > 0 ? before[size_t(b)].slope : txm::kDefaultSlope;   // one power: the slope measured on 160/80/40 m
+                            scale[size_t(b)] = txm::ScaleFix{sc, r.fwd_w, keep}; ++got; } else rc = 1;
+            }
+            if (got) {
+                const std::string path = cfg + "/meter-scale.txt";
+                { std::ifstream in(path); if (in) { std::ofstream bak(path + ".bak"); bak << in.rdbuf(); } }
+                std::ofstream(path) << txm::scale_text(scale); say("saved " + std::to_string(got) + " band(s) to " + path + " (the app uses it from the next start)");
+            }
+            return rc;
+        }
         if (cmd == "ramp" || cmd == "tune") {                         // both through the shared transmit controller (fireside/tx_control.h), as the GUI
             const int band = txm::band_of(freq * 1e6);
             if (band < 0) throw std::invalid_argument("--freq must be inside an amateur band");
@@ -250,14 +329,14 @@ int main(int argc, char** argv) {
             const char* home = std::getenv("HOME"); const std::string cfg = std::string(home ? home : ".") + "/.config/fireside";
             ::mkdir((std::string(home ? home : ".") + "/.config").c_str(), 0755); ::mkdir(cfg.c_str(), 0755);
             const std::string drive_file = cfg + "/tx-drive.txt";       // this radio's measured drive levels (shared with the GUI); no built-in default
-            { std::ifstream in(drive_file); std::string text; if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); tx.set_all_k(txc::parse_drive_text(text)); }
+            say("calibration: " + load_calibration(tx, drive_file.substr(0, drive_file.rfind('/')), img));
             char m[220];
             auto prog = [&](const txc::Progress& p) {
                 std::snprintf(m, sizeof m, "  t=%.2f s  drive %.5f (%5.1f dBFS)  fwd %6.3f W  rev %6.3f W  SWR %s", p.t, p.drive, p.drive > 0 ? 20 * std::log10(p.drive) : -999.0,
                               p.rd.fwd_w, p.rd.rev_w, p.rd.swr ? std::to_string(*p.rd.swr).substr(0, 4).c_str() : "-"); say(m); };
             if (cmd == "ramp") {
                 auto r = tx.ramp(freq, target_w, o, prog, say, hold_s);
-                if (r.reached && r.k > 0) { std::ofstream(drive_file) << txc::drive_text(tx.all_k()); say("saved the " + std::string(txm::band_name(band)) + " drive level to " + drive_file); }
+                if (r.reached && r.k > 0) say("measured " + std::to_string(long(r.k)) + " W per drive^2 on " + txm::band_name(band) + " (not saved: calibration is written only by firesidecal)");
                 if (r.unkey_failed) say("!!! THE UNKEY DID NOT GET THROUGH: THE RADIO MAY STILL BE TRANSMITTING. POWER IT OFF NOW.");
                 std::snprintf(m, sizeof m, "%s: %s; max forward %.2f W after %.1f s", r.reached ? "target reached" : "aborted", r.stop.c_str(), r.max_fwd_w, r.seconds); say(m);
                 if (r.k > 0) { std::snprintf(m, sizeof m, "measured: %.0f W per drive^2  ->  1 W at %.1f dBFS, 5 W at %.1f dBFS", r.k, 20 * std::log10(std::sqrt(1 / r.k)), 20 * std::log10(std::sqrt(5 / r.k))); say(m); }

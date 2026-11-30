@@ -60,6 +60,15 @@ TEST(seq_gives_up_and_handles_late_double_clicks) {
     seq::Sequencer y("M0OML/P", "IO92"); y.reply_to(H("CQ DL2AL JO31")); CHECK(y.heard(H("M0OML/P DL2AL -10"))); CHECK_EQ(y.next_message(), std::string("DL2AL M0OML/P R-10"));
 }
 #include "fireside/decode.h"
+TEST(seq_cancel_by_hand_ends_the_qso_and_nothing_late_resumes_it) {   // the x on the QSO pane's header (user 2026-11-29)
+    seq::Sequencer s("M0OML", "IO92ar");
+    CHECK(!s.cancel());                                                                 // nothing under way
+    s.call_cq(); CHECK(!s.cancel()); CHECK(s.stage() == seq::Stage::Cq);                 // a CQ is not a QSO: Stop ends that
+    CHECK(s.reply_to(H("CQ DK0ULR JN58", -12))); CHECK_EQ(s.next_message(), std::string("DK0ULR M0OML IO92"));
+    CHECK(s.heard(H("M0OML DK0ULR -15", -8))); CHECK_EQ(s.next_message(), std::string("DK0ULR M0OML R-08"));
+    CHECK(s.cancel()); CHECK(!s.active()); CHECK(s.stage() == seq::Stage::GaveUp); CHECK(!s.unfinished());
+    CHECK_EQ(s.next_message(), std::string("")); CHECK(!s.take_log());                  // nothing more goes out, nothing is logged
+}
 TEST(ft8_slot_cut_short_by_a_transmission_still_decodes) {   // receive pauses ~0.8 s before our slot: the caller's slot so far is decoded, not lost
     auto slot = decode::synth_ft8("M0OML DK0ULR -12", 1500, 48000, 0.05, 0.5);
     decode::Ft8Options o; decode::Ft8Decoder d(o); std::string out;

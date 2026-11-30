@@ -1,4 +1,5 @@
 #include "TransmitCard.h"
+#include "fireside/eeprom.h"
 #include "CwSidetone.h"
 #include "PcAudioFeed.h"
 #include "fireside/dxcc.h"
@@ -54,7 +55,6 @@ namespace {
 bool no_settings() { return qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS"); }
 QString cfg_dir() { return QDir::homePath() + "/.config/fireside"; }
 QString mem_path() { return cfg_dir() + "/atu-memory.txt"; }
-QString drive_path() { return cfg_dir() + "/tx-drive.txt"; }
 // The simulated radio has no FireWire stream: a playback device that takes everything (at about real time).
 struct NullPcm : IPcmOut {                               // ... and tells the simulated PA the level on ch0 (QSE I)
     double r; std::atomic<double>* level; NullPcm(double rate, std::atomic<double>* l) : r(rate), level(l) {}
@@ -83,7 +83,6 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
     thr_ = new QComboBox; for (double t : atu::kThresholds) thr_->addItem(QString("SWR %1").arg(t, 0, 'f', 1), t); thr_->setCurrentIndex(2);
     thr_->setToolTip("The tuner's good-tune threshold (sent right before every tune)");
     tune_ = new QPushButton("Tune ATU"); tune_->setToolTip("Transmits a carrier (up to 15 s) while the ATU searches. Asks first: listen to the frequency.");
-    measure_ = new QPushButton("Measure drive (2 W)"); measure_->setToolTip("A 2 W tone ramp (about 4 s) that measures this band's drive level. Needed once per band before tuning there.");
     restore_ = new QPushButton("Restore ATU"); restore_->setToolTip("Puts this band's stored ATU relays back. No RF.");
     auto_restore_ = new QCheckBox("on band change"); auto_restore_->setChecked(true); auto_restore_->setToolTip("While armed: restore the stored ATU relays whenever the dial moves to another band (no RF)");
     stop_ = new QPushButton("Stop"); stop_->setObjectName("txstop"); stop_->setToolTip("Unkey now");
@@ -141,22 +140,17 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
     stop2_ = new QPushButton("Stop"); stop2_->setObjectName("txstop"); stop2_->setToolTip("Unkey now (the same as the Stop button on the digital message card)"); connect(stop2_, &QPushButton::clicked, this, [this] { stop_->click(); });
     {   // the tuner settings: a window of their own, so the antenna card stays short
         tuner_dialog_ = new QDialog(this, Qt::Tool); tuner_dialog_->setWindowTitle("Tuner settings"); auto* dv = new QVBoxLayout(tuner_dialog_); dv->setSpacing(8);
-        auto* cal = new QPushButton("Calibration  \u25B8"); cal->setCheckable(true); cal->setToolTip("Measure drive and the test tone: used once per band, not for everyday operation");
-        gen_btn_ = new QPushButton("Check S-meter (internal generator)");
-        gen_btn_->setToolTip("Receive only: for about 10 s the receiver listens to the radio's internal signal generator (taken as -24 dBm, as PowerSDR does) instead of the antenna, "
-                             "with the preamp off and then on. The result is saved for this band and the S-meter uses it. Nothing is transmitted.");
-        connect(gen_btn_, &QPushButton::clicked, this, &TransmitCard::onGenCheck);
-        load_cal_btn_ = new QPushButton("Calibrate with a load...");
-        load_cal_btn_->setToolTip("Attach a 50 \u03a9 load (or a 20 dB+ power attenuator) to one antenna jack: for each band the noise floor and the S-meter (receive only), "
-                                  "then a 3 W tune, Measure drive, and 5 W / 15 W tones to record the power meter on a good load. About 45 s per band; Stop ends it.");
-        connect(load_cal_btn_, &QPushButton::clicked, this, &TransmitCard::onLoadCal);
-        cal_body_ = part({row({measure_, test_, test_w_, mirror_}), row({gen_btn_, load_cal_btn_})}); cal_body_->setVisible(false);
+        auto* cal = new QPushButton("Calibration  \u25B8"); cal->setCheckable(true); cal->setToolTip("The test tone, and this radio's calibration (made with firesidecal)");
+        cal_state_ = new QLabel; cal_state_->setObjectName("muted"); cal_state_->setWordWrap(true);
+        cal_state_->setToolTip("Drive levels, the meter correction, the load SWR and the S-meter checks come from the calibration file, written only by "
+                               "firesidecal (command line, into a dummy load). Close the app, then run: build/firesidecal");
+        cal_body_ = part({row({test_, test_w_, mirror_}), row({cal_state_})}); cal_body_->setVisible(false);
         connect(cal, &QPushButton::toggled, this, [this, cal](bool on) { cal_body_->setVisible(on); cal->setText(on ? QStringLiteral("Calibration  \u25BE") : QStringLiteral("Calibration  \u25B8")); tuner_dialog_->adjustSize(); });
         mem_->setWordWrap(true); mem_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
         tune2_ = new QPushButton("Tune ATU"); connect(tune2_, &QPushButton::clicked, this, [this] { tune_->click(); });   // the same Tune as on the card (it asks first)
         dv->addLayout(row({tl, power_, thr_, tune2_})); dv->addLayout(row({restore_, auto_restore_})); dv->addWidget(mem_); dv->addLayout(row({cal, stop2_})); dv->addWidget(cal_body_);
         { auto* close = new QPushButton("Close"); close->setDefault(true); connect(close, &QPushButton::clicked, tuner_dialog_, &QDialog::hide); auto* cr = new QHBoxLayout; cr->addStretch(1); cr->addWidget(close); dv->addLayout(cr); }
-        tuner_btn_ = new QPushButton("Tuner settings..."); tuner_btn_->setToolTip("Tune power, the SWR limit, Restore ATU, calibration (Measure drive, Test tone)");
+        tuner_btn_ = new QPushButton("Tuner settings..."); tuner_btn_->setToolTip("Tune power, the SWR limit, Restore ATU, the test tone and the calibration status");
         connect(tuner_btn_, &QPushButton::clicked, this, [this] { tuner_dialog_->show(); tuner_dialog_->raise(); tuner_dialog_->activateWindow(); });
         atu_part_ = part({row({tune_, tuner_btn_}, false)}); }
     ext_part_ = part({row({ext_allow_, ext_w_})});                                      // goes on the Audio tab
@@ -180,7 +174,7 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
     timer_ = new QTimer(this); timer_->setInterval(100); connect(timer_, &QTimer::timeout, this, &TransmitCard::tick); timer_->start();
     loadCheckedCal();
     connect(arm_, &QPushButton::toggled, this, &TransmitCard::onArm);
-    connect(tune_, &QPushButton::clicked, this, &TransmitCard::onTune); connect(measure_, &QPushButton::clicked, this, &TransmitCard::onMeasure);
+    connect(tune_, &QPushButton::clicked, this, &TransmitCard::onTune);
     connect(restore_, &QPushButton::clicked, this, &TransmitCard::onRestore);
     connect(test_, &QPushButton::clicked, this, &TransmitCard::onTestTone);
     connect(mirror_, &QCheckBox::toggled, this, [this] { saveState(); });
@@ -291,7 +285,7 @@ bool TransmitCard::requestExt(int client, bool on) {                         // 
     if (worker_running_ || ft_pending_) return refuse("this app is transmitting or has an over queued");
     const double hz = rx_->dialHz(); const int band = txm::band_of(hz);
     if (band < 0) return refuse("the dial is outside the amateur bands");
-    if (!(tx_->k_for(band) > 1000)) return refuse("no measured drive level on this band (press Measure drive first)");
+    if (!(tx_->k_for(band) > 1000)) return refuse("this band is not calibrated for transmit: run firesidecal (into a dummy load)");
     if (!simulated_ && !fw_iso_duplex_running()) return refuse("it needs the direct FireWire stream (48 / 96 / 192 on the Radio screen) so receive keeps running");
     QString err; voice_in_ = audio_ ? audio_->openExternalInput(&err) : nullptr;
     if (!voice_in_) return refuse("cannot open \"Fireside TX audio\" (" + err + ")");
@@ -404,6 +398,8 @@ void TransmitCard::run(const QString& what, bool pauses_receive, std::function<Q
             report(res + rxnote); saveState(); updateButtons(); updateMemoryLabel();
             if (resend) QTimer::singleShot(200, this, [this, g = stop_gen_] { if (g == stop_gen_) queueSend(); });   // Stop in between cancels it             // calling: the next slot of the same parity
             if (!resend && !safety) QTimer::singleShot(300, this, [this] { autoNext(); });               // an ended QSO waiting for this over to finish
+            if (safety) needed_pending_ = false;
+            else if (needed_pending_) QTimer::singleShot(250, this, [this, g = stop_gen_] { if (g == stop_gen_) callNeeded(); });   // a needed station heard during our CQ over: after the CQ's resend is queued
             if (att_pause) startAttPause();
             if (att_cq) QTimer::singleShot(300, this, [this, g = stop_gen_] {
                 if (g != stop_gen_ || !ft_repeat_->isChecked() || worker_running_ || ft_pending_ || (seq_ && seq_->active())) return;
@@ -575,6 +571,31 @@ void TransmitCard::noteSeqEnd(bool may_continue) {      // the sequence has ende
     ended_for_ = dx; emit qsoEnded(dx, logged);
     if (may_continue) { follow_pending_ = true; QTimer::singleShot(300, this, [this] { autoNext(); }); }
 }
+void TransmitCard::cancelQso(const QString& call) {
+    if (!seq_ || !seq_->active() || call.isEmpty() || !QString::fromStdString(seq_->dx()).contains(call)) return;
+    ++stop_gen_; ft_timer_->stop(); ft_pending_.reset(); endAttPause();                      // nothing queued to them goes out
+    if (!seq_->cancel()) return;
+    gave_up_call_.clear(); gave_up_hz_ = 0;                                                  // ended by hand: a late reply from them does not bring it back
+    const bool keyed = worker_running_; if (keyed && tx_) tx_->abort();                      // the over to them stops (as Stop); its end then goes on to the next
+    report(QString("QSO with %1 cancelled by hand (not logged)%2.").arg(call, auto_seq_->isChecked() ? ": on to the next station waiting" : ""));
+    noteSeqEnd(!keyed);
+    if (keyed) follow_pending_ = true;                                                       // the aborted over's end runs autoNext: it needs this to go on (bug 2026-11-30: it stayed silent)
+    updateButtons();
+}
+void TransmitCard::neededHeard(const QString&) {     // only while auto mode is calling CQ (user 2026-11-29): never from idle, never during a QSO
+    const bool calling_cq = (seq_ && seq_->active() && seq_->stage() == fireside::seq::Stage::Cq) || att_pause_;
+    if (!auto_seq_->isChecked() || auto_hold_ || rx_hold_ || !tx_ || !tx_->armed() || qsoActive() || !calling_cq) return;
+    if (worker_running_) { needed_pending_ = true; return; }                                    // our CQ is on the air: right after it
+    callNeeded();
+}
+void TransmitCard::callNeeded() {
+    needed_pending_ = false;
+    const bool calling_cq = (seq_ && seq_->active() && seq_->stage() == fireside::seq::Stage::Cq) || att_pause_;
+    if (!auto_seq_->isChecked() || auto_hold_ || rx_hold_ || !tx_ || !tx_->armed() || qsoActive() || !calling_cq || worker_running_) return;
+    const auto c = rx_->nextCaller(auto_tried_); if (c.first.isEmpty() || !rx_->isNeededCaller(c.first)) return;   // the top is the needed station (unless one was queued by hand)
+    ft_timer_->stop(); ft_pending_.reset(); endAttPause(); if (seq_) seq_->stop();                // the CQ waiting for its slot gives way; Attended CQ stays ticked
+    from_cq_ = true; follow_pending_ = true; autoNext();                                         // autoNext answers the queue's top; afterwards, back to CQ
+}
 void TransmitCard::autoNext() {                         // auto mode, a QSO (or a 2-try call) has ended: answer the next station waiting in the callers area
     if (rx_hold_ || auto_hold_ || !follow_pending_ || !auto_seq_->isChecked() || !tx_ || !tx_->armed() || worker_running_ || ft_pending_ || (seq_ && seq_->active())) return;   // (an over still running: the run's end calls this again)
     follow_pending_ = false;
@@ -585,8 +606,10 @@ void TransmitCard::autoNext() {                         // auto mode, a QSO (or 
         int snr = 0; const auto h = fireside::seq::parse(fireside::logbook::ftx_line_text(c.second.toStdString(), &snr), snr);
         if (!h.ok || h.seventy3 || h.rr73 || h.rrr) continue;
         if (!fireside::decode::callsign_prefix_known(h.from)) { report(QString("Not answering %1 by itself: no country uses that prefix (most likely a false decode)").arg(c.first)); continue; }
+        const bool needed = rx_->isNeededCaller(c.first);                                 // asked before replying: the reply takes them off the queue
         auto_reply_ = true; replyTo(c.second); auto_reply_ = false;
         if (seq_ && seq_->active() && QString::fromStdString(seq_->dx()).contains(c.first)) {
+            if (needed) { seq_->limit_tries(kNeededTries); report(QString("Calling %1: needed DXCC, calling CQ (%2 tries, then it rests 30 min): %3").arg(c.first).arg(kNeededTries).arg(ft_msg_->text())); return; }
             seq_->limit_tries(kCallerTries); report(QString("Answering %1, who called earlier (%2 tries, then the next one): %3").arg(c.first).arg(kCallerTries).arg(ft_msg_->text()));
             return;
         }
@@ -626,50 +649,32 @@ void TransmitCard::applyRxCal(const RxLevelCal& c) {
     emit message(c.valid ? QString("S-meter: using the radio's factory RX level table (20 m: meter %1 dB in PowerSDR units = %2 dB here, preamp %3 dB)").arg(c.meter[5], 0, 'f', 1).arg(c.meter[5] + ReceiverPanel::kTableToDbfsDb, 0, 'f', 1).arg(c.preamp[5], 0, 'f', 1)
                          : QString("S-meter: the RX level table is not usable (%1); the meter stays uncalibrated").arg(QString::fromStdString(c.problem)));
 }
-void TransmitCard::onGenCheck() {
-    if (!tx_ || !tx_->armed() || worker_running_ || ft_pending_) { report("The S-meter check needs the transmit check done and nothing else running."); return; }
-    const QString mode = rx_->modeName(); const int band = txm::band_of(rx_->dialHz());
-    if (band < 0) { report("The dial is outside the amateur bands."); return; }
-    if (mode != "USB" && mode != "LSB") { report("Switch the receiver to USB or LSB for the S-meter check (the generator is put 1 kHz inside the passband)."); return; }
-    if (!ask("Check the S-meter with the internal generator?",
-             "Receive only: nothing is transmitted.\n\nFor about 10 seconds the receiver listens to the radio's built-in signal generator instead of the antenna "
-             "(PowerSDR's \"Enable HW Signal Generator\" and its RX level calibration), with the preamp off and then on. PowerSDR takes the generator as -24 dBm.\n\n"
-             "The result is saved for this band and the S-meter uses it from then on.")) return;
-    const double dial = rx_->dialHz() / 1e6, tone = mode == "LSB" ? -1000.0 : 1000.0; const bool pre = radio_->session().preamp_on();
-    ReceiverPanel* rx = rx_; RadioPanel* radio = radio_;
-    auto read = [rx] { return rx->levelForChecks(); };                                       // atomics: safe from the worker
-    auto preamp = [radio](bool on) { const auto r = radio->session().set_preamp(on); return r == PreampResult::Sent || r == PreampResult::Unchanged; };
-    run(QString("Checking the S-meter on %1 with the internal generator (receive only)").arg(txm::band_name(band)), false, [this, dial, tone, read, preamp, pre, band, cal = rx_cal_](txc::TxControl& t) {
-        const auto log = [this](const std::string& m) { const QString q = QString::fromStdString(m); QMetaObject::invokeMethod(this, [this, q] { emit message("S-meter check: " + q); }, Qt::QueuedConnection); };
-        const auto r = t.sig_gen_check(dial, tone, read, preamp, pre, log);
-        QMetaObject::invokeMethod(this, [this, r, band] { applyGenCheck(r, band); }, Qt::QueuedConnection);
-        if (!r.ok) return QString("S-meter check: %1.").arg(QString::fromStdString(r.why));
-        const double meter = siggen::kLevelDbm - r.on_dbfs;
-        QString t2 = QString("S-meter check on %1: the generator (-24 dBm) read %2 dBFS, so the meter offset is %3 dB").arg(txm::band_name(band)).arg(r.on_dbfs, 0, 'f', 1).arg(meter, 0, 'f', 1);
-        if (cal.valid) { const double tbl = cal.meter[size_t(band)] + ReceiverPanel::kTableToDbfsDb; t2 += QString(" (factory table %1 dB in our units, difference %2 dB)").arg(tbl, 0, 'f', 1).arg(meter - tbl, 0, 'f', 1); }
-        if (r.preamp_measured) { t2 += QString("; preamp gain %1 dB").arg(r.preamp_dbfs - r.on_dbfs, 0, 'f', 1); if (cal.valid) t2 += QString(" (table %1)").arg(-cal.preamp[size_t(band)], 0, 'f', 1); }
-        return t2 + ". Saved: the S-meter uses it on this band.";
-    });
+QString TransmitCard::calibrationPath() {                 // ~/.config/fireside/calibration/F5K_<serial>.txt (the serial from this radio's EEPROM backup)
+    const QString b = findBackup(); if (b.isEmpty()) return {};
+    QFile f(b); if (!f.open(QIODevice::ReadOnly)) return {};
+    const QByteArray a = f.readAll(); const std::vector<uint8_t> v(a.begin(), a.end());
+    const auto d = decode_eeprom(v, "TRX"); if (!d.header_valid || d.header.serial.empty()) return {};
+    return cfg_dir() + "/calibration/" + QString::fromStdString(fireside::cal::file_name(d.header.serial));
 }
-void TransmitCard::applyGenCheck(const txc::TxControl::GenCheck& r, int band) {
-    if (!r.restore_error.empty() && auto_confirm_ < 0)
-        QMessageBox::critical(this, "Signal generator still on?", "The radio did not confirm switching its internal generator off:\n\n" + QString::fromStdString(r.restore_error) +
-                              "\n\nThe receiver may still be listening to the generator instead of the antenna. Stop the radio and power it off and on.");
-    if (!r.ok || band < 0 || band >= txm::kBands) return;
-    const double meter = siggen::kLevelDbm - r.on_dbfs, pre = r.preamp_measured ? -(r.preamp_dbfs - r.on_dbfs) : std::nan("");
-    rx_->setCheckedCal(band, meter, pre);
-    if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) {
-        QSettings q("fireside", "smeter"); q.beginGroup(txm::band_name(band));
-        q.setValue("meter_db", meter); if (r.preamp_measured) q.setValue("preamp_db", pre); else q.remove("preamp_db");
-        q.setValue("generator_dbfs", r.on_dbfs); q.setValue("utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)); q.endGroup();
+fireside::cal::Calibration TransmitCard::readCalibration() {
+    if (cal_test_) return cal_test_value_;
+    if (no_settings()) return {};
+    const QString p = calibrationPath(); if (p.isEmpty()) return {};
+    QFile f(p); if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
+    return fireside::cal::parse(f.readAll().toStdString());
+}
+QString TransmitCard::calibrationStatus() const { return cal_summary_; }
+void TransmitCard::loadCheckedCal() {                     // the calibration file's S-meter checks (per band), used before the EEPROM table
+    const auto c = readCalibration(); int ready = 0;
+    for (int b = 0; b < txm::kBands; ++b) {
+        const auto& B = c.bands[size_t(b)];
+        if (std::isfinite(B.smeter_db)) rx_->setCheckedCal(b, B.smeter_db, B.preamp_db);
+        if (fireside::cal::transmit_ready(B)) ++ready;
     }
-}
-void TransmitCard::loadCheckedCal() {                     // the S-meter checks saved earlier (per band), used before the EEPROM table
-    if (qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) return;
-    QSettings q("fireside", "smeter");
-    for (int b = 0; b < txm::kBands; ++b) { q.beginGroup(txm::band_name(b));
-        if (q.contains("meter_db")) rx_->setCheckedCal(b, q.value("meter_db").toDouble(), q.contains("preamp_db") ? q.value("preamp_db").toDouble() : std::nan(""));
-        q.endGroup(); }
+    cal_summary_ = ready == 0 ? QString("No calibration for this radio: transmit is off. Close the app and run firesidecal (command line, with a dummy load).")
+                              : QString("Calibration: %1 of %2 bands ready for transmit%3. Changed only with firesidecal.").arg(ready).arg(txm::kBands)
+                                    .arg(c.written_utc.empty() ? QString() : " (written " + QString::fromStdString(c.written_utc).left(10) + ")");
+    if (cal_state_) cal_state_->setText(cal_summary_);
 }
 void TransmitCard::onArm(bool on) {
     if (!on) { if (tx_) tx_->disarm(); report("Transmit disarmed."); updateButtons(); return; }
@@ -725,26 +730,11 @@ void TransmitCard::onTune() {
         if (r.last_fwd_w > 0.5 && r.last_swr) res += QString(" Our meter: %1, SWR %2.").arg(fmt_w(r.last_fwd_w)).arg(*r.last_swr, 0, 'f', 2);
         if (r.saved) res += " Saved for this band.";
         res += tries + chk;
-        if (r.estimated_drive) res += " (No measured drive on this band yet, so it was estimated: press Measure drive now.)";
+        if (r.estimated_drive) res += " (This band has no drive calibration, so the tune power was estimated: run firesidecal.)";
         return res;
     });
 }
 
-void TransmitCard::onMeasure() {
-    if (!tx_ || !tx_->armed()) return;
-    const double mhz = rx_->dialHz() / 1e6;
-    if (txm::band_of(mhz * 1e6) < 0) { report("The dial is outside the amateur bands."); return; }
-    if (!ask("Measure the drive?", QString("Transmit a 2 W tone ramp on %1 MHz (about 4 s) to measure this band's drive level?\n\nThe ATU should hold a good match for this band "
-             "(Restore ATU, or tune at low power first). Listen first: is the frequency clear?").arg(mhz, 0, 'f', 4))) return;
-    txc::Options o; o.rate = simulated_ ? 48000 : txRate(); o.mirror_q = mirror_->isChecked(); o.tx_ant = txAnt();
-    if (!(o.rate > 0)) { report("The radio's ALSA playback offers no 8-channel rate."); return; }
-    run(QString("Measuring the drive on %1 MHz").arg(mhz, 0, 'f', 4), true, [this, mhz, o](txc::TxControl& t) {
-        auto r = t.ramp(mhz, 2.0, o, [this](const txc::Progress& p) { std::lock_guard<std::mutex> l(m_); last_ = p; have_last_ = true; });
-        if (r.unkey_failed) { unkey_failed_ = true; return QString("UNKEY FAILED: ") + QString::fromStdString(r.stop); }
-        if (!r.reached) return QString("Measure stopped: %1 (max %2)").arg(QString::fromStdString(r.stop)).arg(fmt_w(r.max_fwd_w));
-        return QString("Drive measured: %1 W per drive² (1 W at %2 dBFS). Tune is available on this band.").arg(r.k, 0, 'f', 0).arg(20 * std::log10(std::sqrt(1 / r.k)), 0, 'f', 1);
-    });
-}
 
 void TransmitCard::onTestTone() {
     if (!tx_ || !tx_->armed()) return;
@@ -754,7 +744,7 @@ void TransmitCard::onTestTone() {
     if (!(o.rate > 0)) { report("The radio's ALSA playback offers no 8-channel rate."); return; }
     const double w = test_w_->value();
     run(QString("Test tone at %1 MHz, %2 W").arg(mhz + 0.001, 0, 'f', 4).arg(w, 0, 'f', 0), true, [this, mhz, o, w](txc::TxControl& t) {
-        auto r = t.ramp(mhz, w, o, [this](const txc::Progress& p) { std::lock_guard<std::mutex> l(m_); last_ = p; have_last_ = true; }, {}, 8.0);
+        auto r = t.ramp(mhz, w, o, [this](const txc::Progress& p) { std::lock_guard<std::mutex> l(m_); last_ = p; have_last_ = true; }, [this](const std::string& m) { if (m.rfind("ramp", 0) != 0) return; const QString q = QString::fromStdString(m); QMetaObject::invokeMethod(this, [this, q] { emit message("Transmit: " + q); }, Qt::QueuedConnection); }, 8.0);
         if (r.unkey_failed) { unkey_failed_ = true; return QString("UNKEY FAILED: ") + QString::fromStdString(r.stop); }
         QString cmp;                                                          // our detector beside the tuner's own meter (the SWR question, 2026-11-19)
         { double f = 0, rv = 0, sw = 0, af = 0, ar = 0, as = 0; int n = 0, na = 0; QStringList rows;
@@ -963,7 +953,6 @@ void TransmitCard::stopEverything(const QString& why) {
     ++stop_gen_; auto_hold_ = true; ft_timer_->stop(); ft_pending_.reset(); endAttPause(); if (wspr_on_) wsprOff(""); { QSignalBlocker b(ft_repeat_); ft_repeat_->setChecked(false); } follow_pending_ = false; auto_tried_.clear(); from_cq_ = false;
     if (seq_) { seq_->stop(); noteSeqEnd(false); }                                           // a logged QSO stopped during its RR73 repeats is still done
     extCancel(); if (tx_) tx_->abort(); report(why); updateButtons();
-    if (lc_) lcFinish("stopped (" + why + ")");
 }
 void TransmitCard::onDial(double hz) {
     const int band = txm::band_of(hz); if (band == last_band_) return;
@@ -1022,7 +1011,7 @@ void TransmitCard::updateButtons() {
     tune_->setEnabled(armed && idle && band >= 0);
     tune_->setToolTip(band >= 0 && armed && !(tx_->k_for(band) > 0) ? "No measured drive on this band yet: Tune borrows the next band's measured level (or the EEPROM table, which errs low). Press Measure drive after a good tune."
                                                                     : "Transmits a carrier (up to 15 s) while the ATU searches. Asks first: listen to the frequency.");
-    measure_->setEnabled(armed && idle && band >= 0); test_->setEnabled(armed && idle && band >= 0); test_w_->setEnabled(idle); mirror_->setEnabled(idle);
+    test_->setEnabled(armed && idle && band >= 0); test_w_->setEnabled(idle); mirror_->setEnabled(idle);
     send_->setEnabled(armed && idle && band >= 0 && !ft_pending_ && !wspr_on_); cq_->setEnabled(send_->isEnabled());
     if (auto_cq_) auto_cq_->setEnabled(auto_cq_->isChecked() || (armed && band >= 0 && !wspr_on_));
     if (wspr_beacon_) wspr_beacon_->setEnabled(wspr_on_ || (armed && idle && band >= 0 && !ft_pending_)); ptt_->setEnabled(armed && band >= 0 && audio_ && !ft_pending_); if (burst_) burst_->setVisible(rx_->modeIndex() == 4 && voice_mode_->currentIndex() == 0);
@@ -1030,8 +1019,6 @@ void TransmitCard::updateButtons() {
     if (tune2_) { tune2_->setEnabled(tune_->isEnabled()); tune2_->setToolTip(tune_->toolTip()); }
     power_->setEnabled(idle); thr_->setEnabled(idle); stop_->setEnabled(worker_running_ || ft_pending_ != nullptr || att_pause_ || wspr_on_);
     ext_allow_->setEnabled(armed || ext_allow_->isChecked());                      // can always be unticked
-    gen_btn_->setEnabled(armed && idle && band >= 0 && !ft_pending_ && !lc_);
-    if (load_cal_btn_) load_cal_btn_->setEnabled(armed && idle && !ft_pending_ && !lc_);
 }
 void TransmitCard::updateMemoryLabel() {
     const int band = txm::band_of(rx_->dialHz());
@@ -1044,11 +1031,12 @@ void TransmitCard::updateMemoryLabel() {
                      : QString("ATU %1 ANT%2: nothing stored").arg(txm::band_name(band)).arg(ant));
 }
 void TransmitCard::loadState() {                         // worker thread, right after arming: the per-band ATU memory and drive calibrations
-    if (no_settings() || !tx_) return;
-    { std::ifstream in(mem_path().toStdString()); std::stringstream ss; ss << in.rdbuf(); tx_->memory() = atu::Memory::from_text(ss.str()); }
-    std::ifstream in(drive_path().toStdString()); std::stringstream ss; ss << in.rdbuf(); tx_->set_all_k(txc::parse_drive_text(ss.str()));
-    QSettings lc("fireside", "loadcal");                                                     // our meter on a good load, per band (Calibrate with a load): the saved-setting check uses it
-    for (int b = 0; b < txm::kBands; ++b) { lc.beginGroup(txm::band_name(b)); tx_->set_load_swr(b, std::max(lc.value("swr_5w", 0.0).toDouble(), lc.value("swr_15w", 0.0).toDouble())); lc.endGroup(); }
+    if (!tx_) return;
+    if (!no_settings()) { std::ifstream in(mem_path().toStdString()); std::stringstream ss; ss << in.rdbuf(); tx_->memory() = atu::Memory::from_text(ss.str()); }
+    const auto c = readCalibration();                                                          // (tests: the calibration they set; no settings: none, so no transmit)                                                          // the calibration file (firesidecal writes it; never this app)
+    tx_->set_calibration(c);
+    for (int b = 0; b < txm::kBands; ++b) tx_->set_load_swr(b, c.bands[size_t(b)].load_swr);   // the saved-setting tune check: our meter on a good load
+    QMetaObject::invokeMethod(this, [this] { loadCheckedCal(); updateButtons(); }, Qt::QueuedConnection);
 }
 void TransmitCard::saveState() {
     if (no_settings()) return;
@@ -1057,5 +1045,5 @@ void TransmitCard::saveState() {
     if (!tx_ || worker_running_) return;
     QDir().mkpath(cfg_dir());
     std::ofstream(mem_path().toStdString()) << tx_->memory().to_text();
-    std::ofstream(drive_path().toStdString()) << txc::drive_text(tx_->all_k());
+    // drive levels are calibration: written only by firesidecal (user 2026-11-29)
 }

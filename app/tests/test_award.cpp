@@ -51,3 +51,14 @@ TEST(worked_index_tags_the_most_valuable_new_thing) {
     CHECK_EQ(std::string(award::tag_text(award::kNewDxcc)), std::string("NEW DXCC")); CHECK_EQ(std::string(award::tag_text(99)), std::string(""));
     for (int t = 0; t <= 9; ++t) CHECK(std::string(award::tag_text(t)).size() <= 15);          // fits the decoder's tag column
 }
+TEST(confirmed_dxcc_counts_lotw_and_cards_only_and_the_rest_is_needed) {
+    CHECK(award::qsl_received("Y")); CHECK(award::qsl_received("y"));
+    for (const char* no : {"N", "R", "I", "V", "", "YES"}) CHECK(!award::qsl_received(no));     // "R" = requested (pending): not confirmed
+    award::ConfirmedDxcc c;
+    CHECK(c.needed("DL2AL")); CHECK_EQ(c.count(), size_t(0));                                // nothing confirmed yet: every known entity is needed
+    c.add("DL2AL"); c.add("DK0ULR"); c.add("IT9ABC");                                        // Germany twice, Sicily counts for Italy
+    CHECK_EQ(c.count(), size_t(2));
+    CHECK(!c.needed("DL9XX")); CHECK(!c.needed("I2IFT")); CHECK(!c.needed("DL9XX/P"));
+    CHECK(c.needed("JA1ABC")); CHECK(c.needed("EA8/DL9XX"));                                  // Canary Islands, not Germany
+    CHECK(!c.needed("0J0BQR")); CHECK(!c.needed("G4ABC/MM"));                                 // no entity: never "needed"
+}

@@ -21,7 +21,7 @@ Some sections below are dated: they record when a part was built, and later sect
 
 ## What is verified on the real radio
 See the user guide's "What has been used on the air" for the current list. In short: receive at 48/96/192 kHz (0 xruns), every receive mode and decoder, FT8 and FT4 QSOs,
-CW with a paddle, SSB and simplex FM voice, ATU tunes on ANT1-ANT3, and Calibrate with a load on 160-6 m. FT8 against WSJT-X 3.3.0 (jt9) on two 10-minute 40 m captures:
+CW with a paddle, SSB and simplex FM voice, ATU tunes on ANT1-ANT3, and the bridge null with a voltmeter-checked meter correction (2026-11-29). FT8 against WSJT-X 3.3.0 (jt9) on two 10-minute 40 m captures:
 94 % of jt9's decodes, DT within 0.01 s, SNR within 0.5 dB (`analysis/ft8-vs-wsjtx-2026-11-17.md`, `-18.md`).
 
 ## Decoders (core/src/decode_*.cpp, ft8_osd.cpp, ft8_demod.cpp)
@@ -135,7 +135,7 @@ Open **Transmit** under the decoder: the **Radio transmit (ATU, power, SWR)** ca
   ever differs from the saved copy, transmit is refused and the message says how many bytes differ. Stopping the radio disarms. Receive never depends on the backup.
 - **Tune ATU** at the chosen power (default 3 W, ~4 W into a match) and SWR threshold; **Stop** unkeys at once. A pass is stored per band in
   `~/.config/fireside/atu-memory.txt`; **Restore ATU** (and, ticked, every band change) puts the band's relays back **without RF**.
-- **Measure drive (2 W)**: a ramp that measures the band's drive level (`~/.config/fireside/tx-drive.txt`, shared with `firesidekey`); needed once per band
+- **Calibration (since 2026-11-29): `firesidecal`**, the guided command-line tool into a dummy load, writes `~/.config/fireside/calibration/F5K_<serial>.txt` (core: `calibration.h`, the flow in `calwizard.h`, tested with a fake radio). The app and firesidekey only read it; the GUI's Measure drive, S-meter check and Calibrate with a load were removed, and overs no longer learn drive levels. *(The 2026-11-19 text this replaces described Measure drive.)*
   before Tune works there. There is **no built-in default**: a level measured on one radio is not trusted for another (this radio's 20 m value, 11 150 W
   per drive^2, is in that file).
 - **Test tone (2 W, 8 s)**: a steady tone exactly **1 kHz above the dial**, to find on another receiver. **Mirror TX I/Q** is on by default: verified on the
@@ -221,7 +221,7 @@ Open **Transmit** under the decoder: the **Radio transmit (ATU, power, SWR)** ca
   the last frequency and rate with no question. Order (user 2026-11-19): the radio starts, the EEPROM is read and compared with the backup (~16 s,
   read-only) and the PA bias set, and only then does receiving start. Once verified it is never read again while the app runs (a radio restart re-arms
   from the verified backup at once). There is no Arm button any more; "Retry transmit check" appears only if that check fails.
-- **Tune** and **Measure drive** ask first ("listen first": a carrier on a band that may not be matched yet). Arm (no RF), Test tone and Send go straight
+- Nothing asks first now (Tune lost its question on 2026-11-28; Measure drive is gone). ("listen first": a carrier on a band that may not be matched yet). Arm (no RF), Test tone and Send go straight
   ahead. While transmitting, the receive stream pauses (snd-dice playback and our direct receive stream cannot
   share the radio) and reopens afterwards.
 

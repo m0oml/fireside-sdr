@@ -88,7 +88,7 @@ QString TransmitCard::wsprRefusal() {
     const QString call = rx_->myCall(), grid = myGrid4();
     if (call.isEmpty() || grid.isEmpty()) return "set your callsign (Decoder card or Log tab) and 4-character locator (Log tab) first";
     if (!wspr::plain_call(call.toStdString())) return QString("\"%1\" cannot go in a WSPR beacon message (a call with / needs a type 2/3 message, not supported)").arg(call);
-    if (!(tx_->k_for(band) > 0)) return "no measured drive level on this band: press Measure drive first (Tuner settings, Calibration)";
+    if (!(tx_->k_for(band) > 0)) return "this band is not calibrated for transmit: run firesidecal (into a dummy load)";
     if (ft_pending_ || att_pause_ || ft_repeat_->isChecked() || (seq_ && seq_->active()) || ext_over_) return "an FT8 / FT4 QSO, CQ or another program's over is running";
     return QString();
 }

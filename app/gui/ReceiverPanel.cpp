@@ -136,6 +136,11 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
       body->addLayout(row);
       qso_text_ = new QPlainTextEdit; qso_text_->setReadOnly(true); qso_text_->setMaximumBlockCount(400); qso_text_->setPlaceholderText("Your QSOs: what is sent to you, and what you send"); qso_text_->setVisible(false);
       connect(qso_text_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int mx) { qso_text_->verticalScrollBar()->setValue(mx); });   // always follows the newest line
+      qso_cancel_ = new QToolButton(qso_text_->viewport()); qso_cancel_->setText(QString::fromUtf8("\u2715")); qso_cancel_->setAutoRaise(true); qso_cancel_->setObjectName("qsocancel"); qso_cancel_->setCursor(Qt::PointingHandCursor); qso_cancel_->hide();
+      qso_cancel_->setToolTip("End this QSO now (not logged) and go on to the next station waiting (auto mode). The over being sent to them stops.");
+      connect(qso_cancel_, &QToolButton::clicked, this, [this] { if (qso_partner_.isEmpty()) return; cancelled_call_ = qso_partner_; emit qsoCancelRequested(qso_partner_); });
+      connect(qso_text_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { placeQsoCancel(); });
+      connect(qso_text_->document(), &QTextDocument::contentsChanged, this, [this] { QTimer::singleShot(0, this, [this] { placeQsoCancel(); }); });
       qso_text_->setToolTip("Only what concerns you: lines addressed to your call, and your own transmissions (TX). Everything else on the band (other stations' calls, the station you are working talking to someone else) stays in the decoder pane. It always scrolls to the newest line. Double-click a line to reply.");
       {   // the queue: a title and up to four rows (more scroll), each [up] [x] line | tag info
         callers_ = new QFrame; callers_->setVisible(false); callers_->setObjectName("queueBox");
@@ -1119,7 +1124,13 @@ void ReceiverPanel::addDecodedText(const QString& t0) {
         const bool to_me = !m.cq && is_me(m.to, me) && !is_me(m.from, me);
         if (!to_me && !is_me(m.from, me) && qsoActiveNow() && (m.cq || (!m.to.empty() && !is_me(m.to, me)))) {   // during a QSO, a station that called us is heard calling someone else (or CQ): it has moved on
             const QString fb = QString::fromStdString(fireside::qrz::base_call(m.from));
-            for (int qi = 0; qi < caller_list_.size(); ++qi) if (caller_list_[qi].call == fb && !caller_list_[qi].manual) { caller_list_.removeAt(qi); renderCallers(); break; }
+            for (int qi = 0; qi < caller_list_.size(); ++qi) if (caller_list_[qi].call == fb && !caller_list_[qi].manual && !(caller_list_[qi].needed && m.cq)) { caller_list_.removeAt(qi); renderCallers(); break; }
+        }
+        if (needed_fn_ && !is_me(m.from, me)) {                                    // the needed-DXCC hunt
+            const QString fb = QString::fromStdString(fireside::qrz::base_call(m.from));
+            if (m.cq && needed_fn_(QString::fromStdString(m.from))) queueNeeded(fb, (ln.indexOf(kInfoSep) < 0 ? ln : ln.left(ln.indexOf(kInfoSep))).trimmed());
+            else if (!m.cq && !m.to.empty() && !is_me(m.to, me))                  // now working someone else: off the queue (back when they call CQ again)
+                for (int qi = 0; qi < caller_list_.size(); ++qi) if (caller_list_[qi].call == fb && caller_list_[qi].needed && !caller_list_[qi].manual) { caller_list_.removeAt(qi); renderCallers(); break; }
         }
         if (to_me) {
             QTextCursor c(blk); c.mergeBlockFormat(hb); c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor); c.mergeCharFormat(hf);
@@ -1157,6 +1168,19 @@ void ReceiverPanel::addCaller(const QString& call, const QString& line) {
     for (auto& c : caller_list_) if (c.call == call) { c.line = line; c.ms = now; c.manual = false; renderCallers(); return; }   // a repeat call: its newest line, same place
     caller_list_.append({call, line, info_by_call_.value(call), tag_by_call_.value(call, -1), now, false}); renderCallers();      // a new caller joins at the bottom
 }
+void ReceiverPanel::queueNeeded(const QString& call, const QString& line) {
+    if (call.isEmpty() || call == qso_partner_ || hunted_done_.contains(call)) return;
+    const qint64 now = callersNow();
+    if (needed_rest_.contains(call) && now - needed_rest_.value(call) < kNeededRestMs) return;                  // given up on: rests 30 min
+    if (moved_on_.contains(call) && now - moved_on_.value(call) < kMovedOnMs) return;                            // removed by hand or just worked: 10 min
+    for (auto& c : caller_list_) if (c.call == call) { c.line = line; c.ms = now; renderCallers(); if (c.needed) emit neededQueued(call); return; }   // already queued: its newest line, same place (and a fresh chance to be called)
+    int at = 0; while (at < caller_list_.size() && caller_list_[at].manual) ++at;                                // below what the operator queued by hand
+    caller_list_.insert(at, {call, line, info_by_call_.value(call), tag_by_call_.value(call, -1), now, false, true});
+    needed_seen_.insert(call); renderCallers();
+    appLog("receiver", QString("needed DXCC: %1 calling CQ, queued at place %2").arg(call).arg(at + 1));
+    emit neededQueued(call);
+}
+bool ReceiverPanel::isNeededCaller(const QString& call) const { for (const auto& c : caller_list_) if (c.call == call) return c.needed; return false; }
 void ReceiverPanel::queueTop(const QString& call, const QString& line) {
     if (call.isEmpty() || call == qso_partner_) return;
     moved_on_.remove(call);                                                                       // the operator's own choice wins over the 10-minute rest
@@ -1171,11 +1195,16 @@ void ReceiverPanel::removeCaller(const QString& call) {
     if (call.isEmpty()) return;
     for (int i = 0; i < caller_list_.size(); ++i) if (caller_list_[i].call == call) { caller_list_.removeAt(i); renderCallers(); return; }
 }
-void ReceiverPanel::clearCallers() { caller_list_.clear(); moved_on_.clear(); kept_out_said_.clear(); renderCallers(); }
-void ReceiverPanel::tickCallers() { fadeQsos(); }                                  // the queue keeps its stations until worked, removed or moved on (no time limit)
+void ReceiverPanel::clearCallers() { caller_list_.clear(); moved_on_.clear(); kept_out_said_.clear(); needed_rest_.clear(); needed_seen_.clear(); hunted_done_.clear(); renderCallers(); }
+void ReceiverPanel::tickCallers() {
+    fadeQsos();
+    const qint64 now = callersNow(); bool changed = false;                       // a needed station's CQ not heard for 3 minutes: gone (it comes back with its next CQ)
+    for (int i = caller_list_.size() - 1; i >= 0; --i) if (caller_list_[i].needed && !caller_list_[i].manual && caller_list_[i].call != qso_partner_ && now - caller_list_[i].ms > kNeededStaleMs) { caller_list_.removeAt(i); changed = true; }
+    if (changed) renderCallers();
+}                                  // the queue keeps its stations until worked, removed or moved on (no time limit)
 QString ReceiverPanel::callersText() const {
     QStringList out;
-    for (const auto& c : caller_list_) { QString l = c.line; if (c.tag >= 0 || !c.info.isEmpty()) l += kInfoSep + (c.tag >= 0 ? QString(fireside::award::tag_text(c.tag)) : QString()).leftJustified(kTagCols) + c.info; out << l; }
+    for (const auto& c : caller_list_) { QString l = c.line; if (c.tag >= 0 || !c.info.isEmpty()) l += kInfoSep + (c.tag >= 0 ? QString(fireside::award::tag_text(c.tag)) : QString()).leftJustified(kTagCols) + c.info; if (c.needed && !c.manual) l += "  (needed DXCC, calling CQ)"; out << l; }
     return out.join('\n');
 }
 static QColor tagColour(int tag) {
@@ -1195,7 +1224,7 @@ void ReceiverPanel::renderCallers() {
     for (int i = 0; i < n; ++i) {
         const Caller& cl = caller_list_[i];
         auto* row = new QFrame; row->setObjectName("queueRow"); row->setCursor(Qt::ArrowCursor);
-        row->setStyleSheet(cl.manual ? "#queueRow { background:#2a3a5a; }" : "#queueRow { background:#7a1f2b; }");   // queued by hand: blue; called us: red
+        row->setStyleSheet(cl.manual ? "#queueRow { background:#2a3a5a; }" : cl.needed ? "#queueRow { background:#5b2266; }" : "#queueRow { background:#7a1f2b; }");   // by hand: blue; needed DXCC: magenta; called us: red
         auto* h = new QHBoxLayout(row); h->setContentsMargins(4, 1, 4, 1); h->setSpacing(4);
         auto* up = new QToolButton; up->setText(QString::fromUtf8("▲")); up->setToolTip("Move up one place"); up->setEnabled(i > 0); up->setAutoRaise(true);
         auto* x = new QToolButton; x->setText(QString::fromUtf8("✕")); x->setToolTip("Remove from the queue (not listed again for 10 minutes)"); x->setAutoRaise(true);
@@ -1208,6 +1237,7 @@ void ReceiverPanel::renderCallers() {
             html += QString("<span style='color:#aab3c5;'>%1</span>").arg(cl.info.toHtmlEscaped());
         }
         if (cl.manual) html += "<span style='color:#9fb4d8;'>&nbsp;&nbsp;(queued by hand)</span>";
+        else if (cl.needed) html += "<span style='color:#f0a8ff;'>&nbsp;&nbsp;(needed DXCC, calling CQ)</span>";
         lab->setText(html); lab->setProperty("queue_line", cl.line); lab->installEventFilter(this); row->setProperty("queue_line", cl.line); row->installEventFilter(this);
         h->addWidget(up); h->addWidget(x); h->addWidget(lab, 1);
         const QString call = cl.call;
@@ -1276,20 +1306,33 @@ void ReceiverPanel::setTransmitting(bool keyed, double below) {
     tx_on_dial_ = keyed; tx_dds_below_ = keyed ? below : 0; const QString keep = note_; applySettings(); note_ = keep; updateStatus();
 }
 void ReceiverPanel::peekDecode() { engine_.peek_decoder(); std::string t; if (engine_.take_text(t) > 0) addDecodedText(QString::fromStdString(t)); }
-void ReceiverPanel::clearQso() { if (qso_text_) qso_text_->clear(); qso_partner_.clear(); done_qsos_.clear(); qso_start_block_ = -1; emit qsoCleared(); }
+void ReceiverPanel::clearQso() { if (qso_text_) qso_text_->clear(); qso_partner_.clear(); done_qsos_.clear(); qso_start_block_ = -1; placeQsoCancel(); emit qsoCleared(); }
+void ReceiverPanel::placeQsoCancel() {                    // the x sits at the right end of the current QSO's header line, while that line is on screen
+    if (!qso_cancel_) return;
+    const QTextBlock hb = qso_start_block_ >= 0 && !qso_partner_.isEmpty() ? qso_text_->document()->findBlockByNumber(qso_start_block_) : QTextBlock();
+    if (!hb.isValid() || !qso_text_->isVisible()) { qso_cancel_->hide(); return; }
+    const QRect r = qso_text_->cursorRect(QTextCursor(hb)); const QSize s = qso_cancel_->sizeHint(); const int h = std::max(r.height(), 16);
+    const int y = r.top() + (r.height() - s.height()) / 2;
+    if (r.bottom() < 0 || r.top() > qso_text_->viewport()->height() - h / 2) { qso_cancel_->hide(); return; }
+    qso_cancel_->setGeometry(qso_text_->viewport()->width() - s.width() - 4, std::max(0, y), s.width(), s.height()); qso_cancel_->show(); qso_cancel_->raise();
+}
 void ReceiverPanel::setQsoPartner(const QString& call) {
     const QString b = QString::fromStdString(fireside::qrz::base_call(call.toStdString()));
     if (b == qso_partner_) return;
     qso_partner_ = b; removeCaller(b); pushFocus();                            // replying to a caller answers them; the partner's frequency goes first
     if (!b.isEmpty() && qso_text_) { qso_text_->moveCursor(QTextCursor::End); QTextCursor c = qso_text_->textCursor(); if (!qso_text_->document()->isEmpty()) c.insertBlock();
         QTextCharFormat f; f.setForeground(QColor("#8b93a7")); c.setBlockFormat(QTextBlockFormat()); c.insertText(QString::fromUtf8("\u2500\u2500 QSO with %1 \u2500\u2500").arg(b), f); if (info_by_call_.contains(b)) c.insertText("  " + info_by_call_.value(b), f); qso_start_block_ = qso_text_->document()->blockCount() - 1; qso_text_->verticalScrollBar()->setValue(qso_text_->verticalScrollBar()->maximum()); }
+    placeQsoCancel();
 }
 void ReceiverPanel::endQso(const QString& call, bool done) {               // the sequence finished: a closing line, and the pane takes callers again
     const QString b = QString::fromStdString(fireside::qrz::base_call(call.toStdString()));
-    if (!b.isEmpty()) { removeCaller(b); if (done) { moved_on_.insert(b, callersNow()); kept_out_said_.remove(b); } }   // off the callers list; worked: not back for 10 min. Given up on: back as soon as they call again (they may have heard us late)
+    if (!b.isEmpty() && needed_seen_.contains(b)) { if (done) hunted_done_.insert(b); else needed_rest_.insert(b, callersNow()); }   // the hunt: worked = not again this session; no answer = rest 30 min
+    const bool cancelled = !done && !b.isEmpty() && b == cancelled_call_; if (cancelled) cancelled_call_.clear();
+    if (!b.isEmpty()) { removeCaller(b); if (done || cancelled) { moved_on_.insert(b, callersNow()); kept_out_said_.remove(b); } }   // ended by hand (the x): not queued again for 10 min either   // off the callers list; worked: not back for 10 min. Given up on: back as soon as they call again (they may have heard us late)
     if (qso_text_) { qso_text_->moveCursor(QTextCursor::End); QTextCursor c = qso_text_->textCursor(); if (!qso_text_->document()->isEmpty()) c.insertBlock();
         QTextCharFormat f; f.setForeground(done ? QColor("#3ddc84") : QColor("#8b93a7")); f.setFontWeight(QFont::Bold); c.setBlockFormat(QTextBlockFormat());
-        c.insertText(done ? QString::fromUtf8("\u2500\u2500 QSO with %1 done \u2500\u2500").arg(b) : QString::fromUtf8("\u2500\u2500 QSO with %1 not completed (no answer) \u2500\u2500").arg(b), f);
+        c.insertText(done ? QString::fromUtf8("\u2500\u2500 QSO with %1 done \u2500\u2500").arg(b) : cancelled ? QString::fromUtf8("\u2500\u2500 QSO with %1 cancelled \u2500\u2500").arg(b)
+                          : QString::fromUtf8("\u2500\u2500 QSO with %1 not completed (no answer) \u2500\u2500").arg(b), f);
         qso_text_->verticalScrollBar()->setValue(qso_text_->verticalScrollBar()->maximum()); }
     if (qso_text_) {                                                                // the finished QSO fades out like a caller does, then goes
         DoneQso d; d.call = b; d.last = qso_text_->document()->blockCount() - 1; d.first = qso_start_block_ >= 0 && qso_start_block_ <= d.last ? qso_start_block_ : d.last; d.ms = callersNow();
@@ -1299,6 +1342,7 @@ void ReceiverPanel::endQso(const QString& call, bool done) {               // th
         done_qsos_.append(d); qso_start_block_ = -1;
     }
     if (b == qso_partner_) qso_partner_.clear();
+    placeQsoCancel();
 }
 bool ReceiverPanel::addToDoneQso(const QString& call, const QString& line) {   // the newest finished QSO with this station, still on screen
     if (!qso_text_ || call.isEmpty()) return false;
@@ -1477,6 +1521,7 @@ void ReceiverPanel::showCallInfo(const QString& call, const QString& text) {
     }
 }
 bool ReceiverPanel::eventFilter(QObject* o, QEvent* e) {
+    if (qso_text_ && o == qso_text_->viewport() && (e->type() == QEvent::Resize || e->type() == QEvent::Show)) QTimer::singleShot(0, this, [this] { placeQsoCancel(); });
     if (e->type() == QEvent::MouseButtonDblClick && isFtIndex(decoderIndex()) && o->property("queue_line").isValid()) {   // a queue row: reply now
         activateLine(o->property("queue_line").toString(), true); return true;
     }

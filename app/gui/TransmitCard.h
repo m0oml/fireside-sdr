@@ -1,4 +1,5 @@
 #pragma once
+#include "fireside/calibration.h"
 #include <QFrame>
 #include <QString>
 #include <QSet>
@@ -30,7 +31,7 @@ public:
     TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated, QWidget* parent = nullptr);
     ~TransmitCard() override;
     // test hooks
-    QPushButton* armButton() const { return arm_; } QPushButton* tuneButton() const { return tune_; } QPushButton* measureButton() const { return measure_; }
+    QPushButton* armButton() const { return arm_; } QPushButton* tuneButton() const { return tune_; }
     QPushButton* sendButton() const { return send_; } QLineEdit* messageBox() const { return ft_msg_; } QComboBox* parityBox() const { return ft_par_; }
     bool sendQueued() const { return ft_pending_ != nullptr; }
     QPushButton* restoreButton() const { return restore_; } QPushButton* testToneButton() const { return test_; } QDoubleSpinBox* powerBox() const { return power_; } QLabel* statusLabel() const { return status_; }
@@ -49,11 +50,10 @@ public:
     QString myGrid4();                                  // the Log tab's (Wavelog station profile) grid, else the one in our CQ, else empty (never a guess)
     void setTxAntennaSource(std::function<int(double dialHz)> f) { tx_ant_ = std::move(f); last_ant_ = txAnt(); updateButtons(); }   // the Antennas tab's TX antenna for a frequency
     void antennaChanged();
-    void onLoadCal();                                     // "Calibrate with a load...": the dialog, then the routine (TransmitCardLoadCal.cpp)
-    bool startLoadCal(int ant, const std::vector<int>& bands);   // the routine without the dialog (tests): load on ANT`ant`, these bands (tx_meter.h indices)
-    bool loadCalRunning() const; QString loadCalReport() const { return lc_report_; }
-    void setLoadCalFastForTests(bool on) { lc_fast_ = on; }   // short settles, 3 level readings, 0.6 s tones: the same steps, quicker
-    void setRxAntennaSource(std::function<QString(double dialHz)> f) { rx_ant_for_ = std::move(f); }   // the Antennas tab's RX antenna (put back afterwards)                                // the Antennas tab changed: memory line, buttons, and this antenna's stored ATU relays (no RF)
+    // The calibration (user 2026-11-29): only the command-line tool firesidecal writes it (into a dummy load); this card only reads it. A band
+    // without drive calibration cannot transmit (Tune and the test tone excepted: low power, closed loop).
+    void setCalibrationForTests(const fireside::cal::Calibration& c) { cal_test_ = true; cal_test_value_ = c; }
+    QString calibrationStatus() const;                                // the Antennas tab changed: memory line, buttons, and this antenna's stored ATU relays (no RF)
     QPushButton* pttButton() const { return ptt_; }
     QPushButton* burstButton() const { return burst_; }
     void setPttForTests(bool down) { ptt_btn_ = down; onPttChanged(); }
@@ -65,6 +65,8 @@ public:
     // Click to reply: a double-clicked FT8/FT4 decoder line. Sets the opposite slot and the right message, queues it (when armed), and from then on the
     // sequencer answers each step (report, R-report, RR73, 73) in our slots, repeating up to 6 times; Stop ends it. The finished QSO goes out on logQso.
     void replyTo(const QString& decoderLine);
+    void cancelQso(const QString& call);                  // the x on the QSO pane's header: end that QSO by hand (not logged), stop its over, go on to the next (auto mode)
+    void neededHeard(const QString& call);               // the hunt queued a needed-DXCC station calling CQ: while we are calling CQ (auto sequence, armed), call it now
     void heardLine(const QString& decoderLine);          // every decoded line addressed to me (the sequencer moves on; nothing is sent here)
     void setMyGridSource(std::function<QString()> f) { my_grid_ = std::move(f); }
     QCheckBox* autoSeqBox() const { return auto_seq_; }
@@ -80,10 +82,7 @@ public:
     // digital: the FT8 / FT4 message controls. voice: mic, power, PTT. other: the CAT keying tick and its power.
     QWidget* atuPart() const { return atu_part_; }
     void applyRxCal(const fireside::RxLevelCal& c);
-    void onGenCheck();                                   // the S-meter check with the radio's internal generator (receive only)
-    void applyGenCheck(const fireside::txc::TxControl::GenCheck& r, int band);
-    void loadCheckedCal();
-    QPushButton* genCheckButton() const { return gen_btn_; }
+    void loadCheckedCal();                               // the calibration file's S-meter checks for the receiver (at start-up, before any radio)
     QDoubleSpinBox* ftPowerBox() const { return ft_w_; }    // hands the EEPROM's RX level table to the S-meter
     QWidget* otherProgramsPart() const { return ext_part_; } QLabel* lampLabel() const { return lamp_; } QDialog* tunerDialog() const { return tuner_dialog_; } QPushButton* tunerButton() const { return tuner_btn_; } QPushButton* stopButton() const { return stop_; }
     QWidget* digitalPart() const { return digi_part_; } QWidget* voicePart() const { return voice_part_; }
@@ -123,11 +122,11 @@ signals:
     void logQso(const QString& call, const QString& grid, const QString& rstSent, const QString& rstRcvd, qint64 timeOnUtc);   // a QSO the sequencer completed; timeOnUtc 0 = now
     void qsoEnded(const QString& call, bool done);      // the sequence with call ended: done (completed, logged) or gave up
 private slots:
-    void onArm(bool on); void onTune(); void onMeasure(); void onRestore(); void onTestTone(); void onSend(); void tick();
+    void onArm(bool on); void onTune(); void onRestore(); void onTestTone(); void onSend(); void tick();
     void onRadioRunning(bool on); void onDial(double hz);
 private:
     RadioPanel* radio_; ReceiverPanel* rx_; bool simulated_; fireside::sim::RadioModel* sim_radio_ = nullptr;
-    QPushButton *arm_, *tune_, *measure_, *restore_, *stop_, *test_; QCheckBox* mirror_; QDoubleSpinBox* power_; QDoubleSpinBox* test_w_ = nullptr; QComboBox* thr_; QCheckBox* auto_restore_;
+    QPushButton *arm_, *tune_, *restore_, *stop_, *test_; QCheckBox* mirror_; QDoubleSpinBox* power_; QDoubleSpinBox* test_w_ = nullptr; QComboBox* thr_; QCheckBox* auto_restore_;
     QProgressBar *fwd_, *rev_; QLabel *swr_, *lamp_, *status_, *mem_; QTimer* timer_;
     QComboBox *ft_mode_, *ft_par_; QLineEdit* ft_msg_; QSpinBox* ft_hz_; QCheckBox* ft_clear_ = nullptr; void pickClearCqHz(); QDoubleSpinBox* ft_w_; QPushButton* send_; QCheckBox* ft_repeat_; QTimer* ft_timer_;
     std::shared_ptr<fireside::txc::TxControl::FtPrepared> ft_pending_; void startSend(); void queueSend();
@@ -136,9 +135,8 @@ private:
     bool ask(const QString& title, const QString& text);
     std::atomic<double> last_tx_w_{0}, unkeyed_utc_{0}, job_end_utc_{0}; std::atomic<qint64> last_tx_t_{0};
     std::function<int(double)> tx_ant_; int txAnt() const; int last_ant_ = 1;
-    struct LoadCal; std::shared_ptr<LoadCal> lc_; bool lc_fast_ = false; bool fm_over_ = false; double fm_below_hz_ = 11025; QCheckBox* am_wide_ = nullptr; QString lc_report_; std::function<QString(double)> rx_ant_for_; QPushButton* load_cal_btn_ = nullptr;
+    bool fm_over_ = false; double fm_below_hz_ = 11025; QCheckBox* am_wide_ = nullptr; QLabel* cal_state_ = nullptr; bool cal_test_ = false; fireside::cal::Calibration cal_test_value_; QString cal_summary_; QString calibrationPath(); fireside::cal::Calibration readCalibration();
     std::function<void(const QString&, bool)> after_job_;  // called once a worker job has ended (result, safety stop): the load calibration's next step
-    void lcStep(); void lcAfter(int ms); void lcFinish(const QString& why); void lcJob(const QString& what, bool pauses, std::function<QString(fireside::txc::TxControl&)> job);
     QPushButton* burst_ = nullptr; std::atomic<bool> burst_down_{false};   // FM: the 1750 Hz tone burst while held (at most 1 s per press)
     AudioPanel* audio_ = nullptr; QComboBox* voice_mode_ = nullptr; QDoubleSpinBox* voice_w_ = nullptr; QPushButton* ptt_ = nullptr; QCheckBox *space_ptt_ = nullptr, *mic_ptt_ = nullptr, *key_ptt_ = nullptr; QTimer* ptt_poll_ = nullptr;
     std::atomic<bool> ptt_btn_{false}, ptt_key_{false}, ptt_mic_{false}, ptt_jack_{false}; std::unique_ptr<fireside::txc::IAudioIn> voice_in_;   // ptt_key_: the space bar; ptt_jack_: the CW key jack
@@ -157,7 +155,7 @@ private:
     void extCancel();                                                              // Stop, untick, radio stop, close: release and drop any held re-key
     void extOverEnded(bool may_restart);                                           // GUI thread, from run()'s completion of the program's over
     bool extActive() const; bool requestExt(int client, bool on); void extHeartbeat(int client);
-    std::function<void()> after_arm_; bool auto_arm_ = true, arm_tried_ = false; int stop_gen_ = 0; QPushButton* cq_ = nullptr; QLineEdit* cq_text_ = nullptr; QString cq_auto_; QPushButton* auto_cq_ = nullptr; PowerMeter* pm_ = nullptr; fireside::RxLevelCal rx_cal_; QPushButton* gen_btn_ = nullptr; QString ended_for_, logged_for_, gave_up_call_; int gave_up_hz_ = 0; void finishLate(const QString& line, bool was_cq); void noteSeqEnd(bool may_continue = true); void autoNext(); QSet<QString> auto_tried_; bool auto_reply_ = false, from_cq_ = false, follow_pending_ = false; QPushButton *tune2_ = nullptr, *stop2_ = nullptr, *stop3_ = nullptr, *tuner_btn_ = nullptr; QDialog* tuner_dialog_ = nullptr; QWidget *key_part_ = nullptr, *atu_part_ = nullptr, *cal_part_ = nullptr, *cal_body_ = nullptr, *digi_part_ = nullptr, *voice_part_ = nullptr, *ext_part_ = nullptr;
+    std::function<void()> after_arm_; bool auto_arm_ = true, arm_tried_ = false; int stop_gen_ = 0; QPushButton* cq_ = nullptr; QLineEdit* cq_text_ = nullptr; QString cq_auto_; QPushButton* auto_cq_ = nullptr; PowerMeter* pm_ = nullptr; fireside::RxLevelCal rx_cal_;  QString ended_for_, logged_for_, gave_up_call_; int gave_up_hz_ = 0; void finishLate(const QString& line, bool was_cq); void noteSeqEnd(bool may_continue = true); void autoNext(); QSet<QString> auto_tried_; bool auto_reply_ = false, from_cq_ = false, follow_pending_ = false; QPushButton *tune2_ = nullptr, *stop2_ = nullptr, *stop3_ = nullptr, *tuner_btn_ = nullptr; QDialog* tuner_dialog_ = nullptr; QWidget *key_part_ = nullptr, *atu_part_ = nullptr, *cal_part_ = nullptr, *cal_body_ = nullptr, *digi_part_ = nullptr, *voice_part_ = nullptr, *ext_part_ = nullptr;
     QString odd_call_; qint64 odd_call_ms_ = 0;
     // Attended CQ (the box that was "Repeat"): kAttCalls calls in one slot parity, then kAttPauseSlots or more silent slots (to the next slot of the
     // other parity), then CQ again in that other parity. A message typed by hand is sent kAttCalls times, then back to CQ; a QSO that ends goes back to CQ.
@@ -198,6 +196,8 @@ private:
     QCheckBox* auto_seq_ = nullptr; std::unique_ptr<fireside::seq::Sequencer> seq_; std::function<QString()> my_grid_;
     void pauseReceive(); QString resumeReceive();        // receive pauses for an over (the slot so far decoded first) and comes back after it
     fireside::seq::Sequencer& sequencer(); int test_tries_ = 0;
+    static constexpr int kNeededTries = 4;                                         // a needed-DXCC station calling CQ: this many tries, then it rests 30 min (user 2026-11-29)
+    bool needed_pending_ = false; void callNeeded();
     static constexpr int kCallerTries = 3;                                         // a waiting caller answered by auto mode: this many tries, then the next one
     void takeLog();
     fireside::txc::PcmFactory pcmFactory() const;

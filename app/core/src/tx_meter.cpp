@@ -1,4 +1,6 @@
 #include "fireside/tx_meter.h"
+#include <sstream>
+#include <algorithm>
 #include <cmath>
 
 namespace fireside::txm {
@@ -48,11 +50,40 @@ double watts(const PaCal& c, int band, int adc) {
 
 Reading read(const PaCal& c, int band, int adc_fwd, int adc_rev) {
     Reading r; if (!c.valid || band < 0 || band >= kBands) return r;
-    r.fwd_w = watts(c, band, adc_fwd); r.rev_w = watts(c, band, adc_rev) * c.rev_corr[size_t(band)];
+    const double raw = watts(c, band, adc_fwd), sc = scale_for(c.scale[size_t(band)], raw);
+    r.fwd_w = raw * sc; r.rev_w = watts(c, band, adc_rev) * c.rev_corr[size_t(band)] * sc;
     if ((adc_fwd == 0 && adc_rev == 0) || (r.fwd_w <= 1.0 && r.rev_w <= 1.0)) return r;
     if (r.rev_w >= r.fwd_w) { r.swr = 25.0; return r; }
     const double q = std::sqrt(r.rev_w / r.fwd_w);
     r.swr = std::min(25.0, (1 + q) / (1 - q));
     return r;
+}
+double scale_for(const ScaleFix& f, double raw_fwd_w) {
+    if (!(f.scale >= kScaleMin && f.scale <= kScaleMax)) return 1.0;
+    if (!(f.at_w > 0) || !(f.slope > 0)) return f.scale;
+    const double r = std::clamp(raw_fwd_w, 0.5, 150.0);                       // a tiny reading must not blow the factor up
+    return std::clamp(f.scale * std::pow(r / f.at_w, -f.slope), kScaleMin, kScaleMax);
+}
+ScaleTable parse_scale_text(const std::string& text) {
+    ScaleTable out{}; std::istringstream in(text); std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line); std::string kv; int band = -1; ScaleFix f;
+        while (ls >> kv) { const auto eq = kv.find('='); if (eq == std::string::npos) continue;
+            const std::string key = kv.substr(0, eq), val = kv.substr(eq + 1);
+            try { if (key == "band") band = band_from_name(val); else if (key == "scale") f.scale = std::stod(val); else if (key == "at") f.at_w = std::stod(val); else if (key == "slope") f.slope = std::stod(val); } catch (...) {} }
+        if (!(f.at_w > 0 && f.at_w < 200)) f.at_w = 0;
+        if (!(f.slope > 0 && f.slope < 0.5)) f.slope = 0;
+        if (band >= 0 && f.scale >= kScaleMin && f.scale <= kScaleMax) out[size_t(band)] = f;
+    }
+    return out;
+}
+std::string scale_text(const ScaleTable& s) {
+    std::ostringstream o; o.setf(std::ios::fixed);
+    for (int b = 0; b < kBands; ++b) { const ScaleFix& f = s[size_t(b)]; if (!(f.scale >= kScaleMin && f.scale <= kScaleMax)) continue;
+        o.precision(4); o << "band=" << band_name(b) << " scale=" << f.scale;
+        if (f.at_w > 0) { o.precision(3); o << " at=" << f.at_w; }
+        if (f.slope > 0) { o.precision(4); o << " slope=" << f.slope; }
+        o << "\n"; }
+    return o.str();
 }
 }  // namespace fireside::txm

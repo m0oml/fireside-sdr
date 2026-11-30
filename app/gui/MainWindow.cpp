@@ -105,9 +105,12 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
         connect(receiver_, &ReceiverPanel::decodedLineActivated, tx_card_, &TransmitCard::replyTo);
         connect(receiver_, &ReceiverPanel::receiveLost, tx_card_, &TransmitCard::onReceiveLost);     // no receive: auto transmit stops (RF in the shack can stop the stream)
         connect(receiver_, &ReceiverPanel::callerDecoded, tx_card_, &TransmitCard::heardLine);
+        connect(receiver_, &ReceiverPanel::neededQueued, tx_card_, &TransmitCard::neededHeard);
+        receiver_->setNeededSource([this](const QString& call) { return log_panel_ && log_panel_->dxccNeeded(call); });   // the needed-DXCC hunt: the Log tab knows what is confirmed
         connect(tx_card_, &TransmitCard::logQso, log_panel_, &LogPanel::logAuto);
         connect(tx_card_, &TransmitCard::qsoPartner, receiver_, &ReceiverPanel::setQsoPartner);
         connect(tx_card_, &TransmitCard::qsoEnded, receiver_, &ReceiverPanel::endQso);
+        connect(receiver_, &ReceiverPanel::qsoCancelRequested, tx_card_, &TransmitCard::cancelQso);
         receiver_->setQsoActiveSource([this] { return tx_card_ && tx_card_->qsoActive(); });   // the queue: a double-click during a QSO queues instead of breaking it off
         connect(tx_card_, &TransmitCard::txSent, receiver_, &ReceiverPanel::addQsoTx);
         receiver_->setTransmitMeters(tx_card_->powerMeter(), tx_card_->statusLabel(), tx_card_->armButton()); receiver_->setTxLamp(tx_card_->lampLabel()); audio_panel_->addKeyingWidget(tx_card_->otherProgramsPart());   // the power meter joins the signal meter, the TX light by the frequency, the CAT tick on the Audio tab
@@ -124,7 +127,7 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
             g->addWidget(tx_card_->atuPart(), 2, 0, 1, 6);   // Tune ATU and the Tuner settings button (the rest is in a window)   // the tuner lives with the antennas
             receiver_->setAntennaWidget(w);
             tx_card_->setTxAntennaSource([this](double hz) { return antennas_->txAntennaFor(hz); });
-            tx_card_->setRxAntennaSource([this](double hz) { return antennas_->antennaFor(hz); });
+
             connect(rxg, &QButtonGroup::idClicked, this, [this, rxg](int id) { antennas_->setAntennaForDial(receiver_->dialHz(), rxg->button(id)->property("ant").toString()); });
             connect(txg, &QButtonGroup::idClicked, this, [this](int id) { antennas_->setTxAntennaForDial(receiver_->dialHz(), id); });
             auto redraw = [this, rxg, txg, note] {

@@ -18,10 +18,10 @@ This is an independent, unofficial project. It is not made, endorsed or supporte
   repeaters, CTCSS, 1750 Hz burst), AM (25 W carrier), a WSPR beacon, and keying by other programs over CAT. Every over goes through one transmit gate
   with power, SWR, reflected-power and time limits.
 - **Tuner and antennas:** the internal ATU on ANT1–ANT3 with a memory per band and per antenna, receive and transmit antenna per band, the rear TX outputs
-  as band switches, and **Calibrate with a load** to measure drive, power meter and S-meter on each band in one go.
+  as band switches, and **firesidecal**, a guided command-line calibration into a dummy load: drive at several powers, power meter and S-meter on each band in one go.
 - **Around the radio:** logging to a [Wavelog](https://www.wavelog.org/) server (worked-before and DXCC / grid highlights on decodes), QRZ.com lookups,
   PSK Reporter, and a Hamlib NET rigctl server with two virtual audio devices, so WSJT-X, JS8Call, fldigi and others can use the radio.
-- **Command-line tools:** `firesidectl` (Python control and test tools), `firesidetx` (offline transmit rendering), `firesidekey` (keying, key-jack test and
+- **Command-line tools:** `firesidectl` (Python control and test tools), `firesidetx` (offline transmit rendering), `firesidecal` (guided calibration into a dummy load), `firesidekey` (keying, key-jack test and
   the PA bridge null), `cwbench` (CW decoder scoring on recordings).
 
 | CW on 40 m during a contest | Antennas per band |
@@ -33,10 +33,11 @@ Developed on one FLEX-5000A (M0OML), on the air since November 2026.
 
 | Works on the air | Built and tested, not yet used on the air |
 |---|---|
-| Receive at 48/96/192 kHz, all receive modes and decoders | AM transmit; FM through a repeater (shift) |
-| FT8 and FT4 QSOs with auto-sequence and Wavelog logging | WSPR beacon |
-| CW with a paddle; SSB and simplex FM voice | Keying by WSJT-X and other programs over CAT |
-| ATU tune on ANT1–ANT3, power and SWR meters | The rear TX outputs as band switches |
+| Receive at 48/96/192 kHz, all receive modes and decoders | AM transmit |
+| FT8 and FT4 QSOs with auto-sequence and Wavelog logging | FM through a repeater (shift) |
+| CW with a paddle; SSB and simplex FM voice | The rear TX outputs as band switches |
+| ATU tune on ANT1–ANT3, power and SWR meters | |
+| WSPR beacon; keying by WSJT-X and other programs over CAT | |
 
 The radio's own SWR bridge over-reads on a good load (1.4 to 3.0, depending on band); see [analysis/swr-meter.md](analysis/swr-meter.md).
 
@@ -50,8 +51,10 @@ The radio's own SWR bridge over-reads on a good load (1.4 to 3.0, depending on b
     cmake -S app -B build -G Ninja && cmake --build build
     build/gui/fireside              # the radio
     build/gui/fireside --simulate   # a simulated radio: practise with nothing connected
+    build/firesidecal               # once per radio, before transmitting: guided calibration into a dummy load (app closed)
 
-Press **48**, **96** or **192** on the Radio screen to start the radio and receive. **Open file...** plays any I/Q recording without a radio.
+Press **48**, **96** or **192** on the Radio screen to start the radio and receive. The first start saves a read-only copy of the radio's EEPROM; after that,
+run `firesidecal` once with a dummy load before transmitting. **Open file...** plays any I/Q recording without a radio.
 `system/install-launcher.sh` adds a desktop launcher.
 
 Tests (no radio is ever opened by a test; tests that need one radio's EEPROM image skip themselves without it):
@@ -65,8 +68,9 @@ This program puts RF on the air. **You are responsible for your licence conditio
 - It transmits only when you press a transmit button, or when another program keys it over CAT while you have ticked **Let other programs key** (never
   remembered). The only code that keys the radio is the transmit gate (`app/core/include/fireside/tx_gate.h`), with static checks in `tools/tests/test_tune_guard.py`.
 - There are no band-plan or band-edge restrictions: keeping within your licence is up to you. The limits are technical ones (power, SWR, reflected power, time).
-- Drive levels are measured per radio and per band (**Measure drive**); there is no built-in default. Start at low power into a dummy load or a good antenna,
-  and check the first overs with an external meter.
+- **Calibrate before transmitting:** close the app, put a dummy load on one antenna jack and run `build/firesidecal`. It asks its questions, measures
+  each band's drive level at 5, 20 and 50 W into the load, and writes this radio's calibration file only after you confirm. There is no built-in drive
+  level, and the app refuses to transmit on a band that has not been calibrated. Check the first overs with an external meter.
 - The app never writes the radio's EEPROM. It reads it at start-up and keeps a read-only backup copy the first time.
 
 ## Documentation

@@ -1168,8 +1168,16 @@ void ReceiverPanel::addCaller(const QString& call, const QString& line) {
     for (auto& c : caller_list_) if (c.call == call) { c.line = line; c.ms = now; c.manual = false; renderCallers(); return; }   // a repeat call: its newest line, same place
     caller_list_.append({call, line, info_by_call_.value(call), tag_by_call_.value(call, -1), now, false}); renderCallers();      // a new caller joins at the bottom
 }
+void ReceiverPanel::noteCallWorked(const QString& callIn, int state) {
+    const QString call = QString::fromStdString(fireside::qrz::base_call(callIn.toStdString()));
+    if (call.isEmpty()) return; if (call_worked_.size() > 2000) call_worked_.clear(); call_worked_[call] = state;
+    if (state < 1) return;
+    for (int i = 0; i < caller_list_.size(); ++i) if (caller_list_[i].call == call && caller_list_[i].needed && !caller_list_[i].manual) {   // the hunt queued it: off again (one that called us, or queued by hand, stays)
+        caller_list_.removeAt(i); renderCallers(); appLog("receiver", QString("needed DXCC: %1 already worked: off the queue").arg(call)); break; }
+}
 void ReceiverPanel::queueNeeded(const QString& call, const QString& line) {
     if (call.isEmpty() || call == qso_partner_ || hunted_done_.contains(call)) return;
+    if (call_worked_.value(call, 0) >= 1) return;                                                                // already worked (any band or mode): the hunt is for stations not yet in the log
     const qint64 now = callersNow();
     if (needed_rest_.contains(call) && now - needed_rest_.value(call) < kNeededRestMs) return;                  // given up on: rests 30 min
     if (moved_on_.contains(call) && now - moved_on_.value(call) < kMovedOnMs) return;                            // removed by hand or just worked: 10 min
@@ -1326,7 +1334,8 @@ void ReceiverPanel::setQsoPartner(const QString& call) {
 }
 void ReceiverPanel::endQso(const QString& call, bool done) {               // the sequence finished: a closing line, and the pane takes callers again
     const QString b = QString::fromStdString(fireside::qrz::base_call(call.toStdString()));
-    if (!b.isEmpty() && needed_seen_.contains(b)) { if (done) hunted_done_.insert(b); else needed_rest_.insert(b, callersNow()); }   // the hunt: worked = not again this session; no answer = rest 30 min
+    const bool by_hand = !done && !b.isEmpty() && b == cancelled_call_;
+    if (!b.isEmpty() && needed_seen_.contains(b)) { if (done || by_hand) hunted_done_.insert(b); else needed_rest_.insert(b, callersNow()); }   // the hunt: worked, or ended by hand with the x = not again this session (user 2026-11-30); no answer = rest 30 min
     const bool cancelled = !done && !b.isEmpty() && b == cancelled_call_; if (cancelled) cancelled_call_.clear();
     if (!b.isEmpty()) { removeCaller(b); if (done || cancelled) { moved_on_.insert(b, callersNow()); kept_out_said_.remove(b); } }   // ended by hand (the x): not queued again for 10 min either   // off the callers list; worked: not back for 10 min. Given up on: back as soon as they call again (they may have heard us late)
     if (qso_text_) { qso_text_->moveCursor(QTextCursor::End); QTextCursor c = qso_text_->textCursor(); if (!qso_text_->document()->isEmpty()) c.insertBlock();

@@ -184,7 +184,7 @@ private:
 // The peak deviation can never exceed deviation_hz (voice is scaled to deviation x (1 - ctcss_level)).
 // offset_hz: where the carrier sits in the I/Q. PowerSDR transmits FM 11.025 kHz above its TX DDS (TXOsc = 11025, the DDS 11.025 kHz low).
 inline constexpr double kFmTxOffsetHz = 11025;
-struct FmTxConfig { double sample_rate = 48000, deviation_hz = 2500, offset_hz = kFmTxOffsetHz, ctcss_hz = 0, ctcss_level = 0.13, amplitude = 1.0;
+struct FmTxConfig { double sample_rate = 48000, deviation_hz = 2500, offset_hz = kFmTxOffsetHz, ctcss_hz = 0, ctcss_level = 0.08, amplitude = 1.0;   // CTCSS: 8 % of the deviation, at least 300 Hz (400 Hz at 5 kHz, 300 at 2.5 kHz; 13 % was loud on an FT-817, user 2026-11-30)
                     bool preemphasis = true; double burst_hz = 1750, burst_level = 0.6; };
 class FmModulator {
 public:

@@ -496,6 +496,12 @@ void TransmitCard::replyTo(const QString& line) {
         odd_call_.clear();
     }
     if (!haveStation()) return;
+    if (seq_ && seq_->active() && seq_->stage() != fireside::seq::Stage::Cq && !QString::fromStdString(seq_->dx()).contains(QString::fromStdString(h.from))) {
+        // answering someone else mid-QSO (a queue double-click): the old QSO ends properly first, so the pane closes it and a needed station rests 30 min
+        // (bug 2026-11-30: 7Z1XX was replaced, never ended, and queued again two minutes later)
+        const QString old = QString::fromStdString(seq_->dx()); seq_->cancel(false); noteSeqEnd(false); follow_pending_ = false;
+        report(QString("QSO with %1 broken off: answering %2 instead.").arg(old, QString::fromStdString(h.from)));
+    }
     if (seq_) seq_->stop();
     auto& sq = sequencer();
     if (!sq.reply_to(h)) { report("Nothing to answer in: " + QString::fromStdString(text)); return; }

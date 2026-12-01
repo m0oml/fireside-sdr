@@ -47,7 +47,7 @@ public:
     bool reply_to(const Heard& h);        // a double-clicked line: their CQ, or a message to me (any step), or a message to someone else (call them)
     void call_cq(const std::string& text = "");   // CQ until someone answers: "CQ ME GRID", or `text` (a directed CQ such as "CQ DX ME GRID", checked by the caller)
     void stop();                          // Idle
-    bool cancel();                        // the operator ends the QSO by hand (the pane's x): GaveUp, nothing late resumes it; false if no QSO with a station
+    bool cancel(bool forget_late = true); // the operator ends the QSO by hand (the pane's x): GaveUp; forget_late: nothing late resumes it (false: an earlier given-up QSO keeps its chance); false if no QSO with a station
     void limit_tries(int n) { limit_ = n; }   // the current message only (e.g. 2 tries to raise a waiting caller); the next step has the normal limit again
     // A decoded message. Returns true if it moved the QSO on (the next message changed).
     bool heard(const Heard& h);

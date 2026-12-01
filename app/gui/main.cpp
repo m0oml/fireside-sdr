@@ -111,6 +111,7 @@ int main(int argc, char** argv) {
                 else if (mode == 1) { code = 401; body = "{\"status\":\"failed\",\"reason\":\"missing or invalid api key\"}"; }
                 else if (p.contains("/api/v2/token")) body = "{\"data\":{\"owner\":\"M0OML\",\"scopes\":[\"qso:write\",\"lookup:read\",\"radio:write\"]}}";
                 else if (p.contains("/api/v2/station")) body = "{\"data\":[{\"id\":3,\"callsign\":\"M0OML\",\"gridsquare\":\"IO92AR\"}]}";
+                else if (p.contains("/api/v2/lookup") && (p.contains("JA1ABC") || p.contains("VK3ABC"))) body = "{\"data\":{\"call_worked\":false,\"call_worked_band\":false,\"call_worked_band_mode\":false}}";   // the hunt's needed stations: never worked
                 else if (p.contains("/api/v2/lookup")) body = "{\"data\":{\"dxcc\":\"FEDERAL REPUBLIC OF GERMANY\",\"call_worked\":true,\"call_worked_band\":true,\"call_worked_band_mode\":false,\"dxcc_confirmed\":true,\"callbook\":{\"name\":\"Klaus Meyer\",\"gridsquare\":\"JO62\",\"city\":\"Hamburg\",\"email\":\"secret@example.com\"}}}";
                 else if (p.contains("/api/v2/qso") && p.contains("callsign=S57LU") && rl[0] == "GET")       // the repeat-QSO check: the entry logged two minutes ago
                     body = QString("{\"data\":[{\"id\":77,\"call\":\"S57LU\",\"band\":\"40m\",\"mode\":\"FT8\",\"qso_date\":\"%1\"}],\"meta\":{\"total\":1}}")
@@ -202,6 +203,9 @@ int main(int argc, char** argv) {
                 r->addDecodedText("094815  -12  0.2 1100 ~  CQ JA1ABC PM95\n094815  -5  0.1 1400 ~  CQ DL9XX JO31\n");
                 step("hunt: a needed station calling CQ goes to the top, above a caller; a confirmed one is not queued",
                      r->nextCaller({}).first == "JA1ABC" && r->isNeededCaller("JA1ABC") && !r->callersText().contains("DL9XX") && r->callersText().contains("CALL7X") && r->callersText().contains("needed DXCC"));
+                r->addDecodedText("094816  -11  0.2 1300 ~  CQ VK3WKD QF22\n");                                        // Australia is needed, but this station is in the log already
+                step("hunt: a needed station already worked (any band or mode) leaves the queue once the log answers", waitFor([&] { return !r->callersText().contains("VK3WKD"); }) && r->isNeededCaller("JA1ABC"));
+                r->addDecodedText("094817  -11  0.2 1300 ~  CQ VK3WKD QF22\n"); step("hunt: and is not queued again", !r->callersText().contains("VK3WKD"));
                 r->queueTop("CALL8X", "094815  -9  0.1 1900 ~  CQ CALL8X JN11");
                 r->addDecodedText("094830  -12  0.2 1100 ~  CQ DX JA1ABC PM95\n");
                 step("hunt: a station queued by hand stays above; a repeat CQ (CQ DX too) keeps one entry", r->nextCaller({}).first == "CALL8X" && r->nextCaller({"CALL8X"}).first == "JA1ABC" && r->callersText().count("JA1ABC") == 1);
@@ -773,7 +777,7 @@ int main(int argc, char** argv) {
                     step("calibration read: 10 of 11 bands ready", tc->calibrationStatus().contains("10 of 11 bands ready") && tc->tuneButton()->isEnabled() && tc->testToneButton()->isEnabled());
                     {   // an uncalibrated band refuses to transmit, with the way to fix it
                         rx->setDialHz(1.840e6); pump(5); rx->myCallBox()->setText("M0OML"); tc->messageBox()->setText("CQ M0OML IO91");
-                        const size_t m0 = count(1292); tc->sendButton()->click(); pump(5); for (int i = 0; i < 300 && (tc->sendQueued() || tc->busy()); ++i) pump(1);
+                        const size_t m0 = count(1292); tc->sendButton()->click(); pump(5); for (int i = 0; i < 700 && (tc->sendQueued() || tc->busy()); ++i) pump(1);   // up to 21 s: the send waits for the next 15 s slot (9 s was flaky)
                         step("160 m (not calibrated): refused, nothing keyed", tc->statusLabel()->text().contains("firesidecal") && count(1292) == m0 && !w.simRadio()->keyed);
                         rx->setDialHz(14.336e6); pump(5);
                     }

@@ -112,6 +112,13 @@ TEST(fm_tx_hot_speech_stays_inside_the_carson_bandwidth) {
         const double db = 10 * std::log10(out / (in + out)); std::printf("  dev %.0f: %.1f dB outside +-%.0f Hz\n", dev, db, half); CHECK(db < -20);
     }
 }
+TEST(fm_tx_ctcss_sits_at_8_percent_with_a_300_hz_floor) {   // 13 % was loud on an FT-817 (user 2026-11-30)
+    for (double dev : {2500.0, 5000.0}) {
+        tx::FmTxConfig c; c.deviation_hz = dev; c.ctcss_hz = 103.5; tx::FmModulator m(c);
+        std::vector<float> quiet(48000, 0.0f); std::vector<tx::cf> iq; m.process(quiet.data(), quiet.size(), iq);
+        CHECK_NEAR(m.peak_deviation_hz(), dev == 5000 ? 400.0 : 300.0, 2.0);
+    }
+}
 TEST(fm_tx_ctcss_is_decoded_by_our_receiver_and_the_burst_is_1750_hz) {
     for (double tone : {67.0, 88.5, 118.8, 203.5}) {
         tx::FmTxConfig c; c.deviation_hz = 2500; c.ctcss_hz = tone; tx::FmModulator m(c); auto x = sine(1000, 0.3, 72000); std::vector<tx::cf> iq; m.process(x.data(), x.size(), iq);

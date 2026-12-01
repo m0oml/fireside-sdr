@@ -549,6 +549,7 @@ void LogPanel::pumpWorked() {
 void LogPanel::emitWorked(const QString& call, int st) {
     const int a = index_ready_ ? index_.tag(call.toStdString(), band_for_hz(rx_->dialHz()), rx_->heardGrid(call).toStdString(), hl_) : fireside::award::kNone;
     emit workedKnown(call, a != fireside::award::kNone ? a : st);
+    emit callWorked(call, st);
 }
 // ---------------------------------------------------------------- the whole log, for the new DXCC / grid tags: built aside and swapped in only when every page has arrived
 void LogPanel::loadWorkedIndex() {

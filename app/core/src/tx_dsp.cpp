@@ -394,7 +394,7 @@ void AmModulator::process(const float* audio, size_t n, std::vector<cf>& iq) {
     }
 }
 void FmModulator::process(const float* audio, size_t n, std::vector<cf>& iq, bool burst) {
-    const double fs = c_.sample_rate, tone_dev = c_.ctcss_hz > 0 ? c_.ctcss_level * c_.deviation_hz : 0.0, voice_dev = c_.deviation_hz - tone_dev;
+    const double fs = c_.sample_rate, tone_dev = c_.ctcss_hz > 0 ? std::max(c_.ctcss_level * c_.deviation_hz, std::min(300.0, 0.5 * c_.deviation_hz)) : 0.0, voice_dev = c_.deviation_hz - tone_dev;
     for (size_t i = 0; i < n; ++i) {
         double x = hp2_.process(hp1_.process(audio[i]));
         if (c_.preemphasis) { const double y = pre_b0_ * x + pre_b1_ * pre_x1_ - pre_a1_ * pre_y1_; pre_x1_ = x; pre_y1_ = y; x = y; }

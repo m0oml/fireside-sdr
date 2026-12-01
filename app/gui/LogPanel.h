@@ -75,6 +75,7 @@ public:
     void saveSettings();                                                      // station id, radio name; the token goes to a 0600 file, never to QSettings
 signals:
     void statusChanged(const QString&);
+    void callWorked(const QString& call, int state);                          // the same lookup, never outranked by an award tag: 0 never worked, 1 worked on another band/mode, 2 on this one (the hunt skips worked stations)
     void workedKnown(const QString& call, int state);                         // 0 = new callsign, 1 = worked, but not on this band and mode, 2 = already worked on this band and mode; 3..9: fireside::award::Tag (new DXCC, grid...), which outranks 0..2
     void activeChanged(bool open);                                            // the large log form opened / closed
 private:

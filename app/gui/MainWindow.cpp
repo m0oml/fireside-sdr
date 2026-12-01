@@ -97,7 +97,7 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
     tx_card_->setCwMemorySource([this] { QStringList m; for (int i = 0; i < 10; ++i) m << tx_panel_->memoryText(i); return m; });              // the message controls beside the decoder (Digital), the voice controls under the waterfall (Voice)
     receiver_->setTransmitWidget(tx_panel_);                                                 // the offline TX lab: under the decoder, behind its button
     connect(tx_panel_, &TxPanel::previewRequested, this, [this](const QString& wav, int decoder, int tone) { if (receiver_->loadFile(wav)) { receiver_->setDecoderIndex(decoder); if (tone > 0) receiver_->setDecoderTone(tone); showReceiver(); } });   // look at the rendered file on the waterfall: the receiver only reads it
-    connect(receiver_, &ReceiverPanel::decodedCall, log_panel_, &LogPanel::checkWorked); connect(log_panel_, &LogPanel::workedKnown, receiver_, &ReceiverPanel::markWorked);
+    connect(receiver_, &ReceiverPanel::decodedCall, log_panel_, &LogPanel::checkWorked); connect(log_panel_, &LogPanel::workedKnown, receiver_, &ReceiverPanel::markWorked); connect(log_panel_, &LogPanel::callWorked, receiver_, &ReceiverPanel::noteCallWorked);
     connect(receiver_, &ReceiverPanel::callerDecoded, log_panel_, &LogPanel::callerDecoded);
     if (tx_card_) {   // click to reply + auto sequence + auto log
         tx_card_->setMyGridSource([this] { return log_panel_->myGrid(); });

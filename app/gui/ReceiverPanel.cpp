@@ -335,10 +335,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
         if (idx != last_band_idx_) {                                                      // a new band: its sideband (voice modes only; never under an FT8 / FT4 decoder)
             const bool first = last_band_idx_ == -2; last_band_idx_ = idx;
             if (!first) { clearDecoded(); clearQso(); }                               // another band: the decodes and the QSO pane start empty (user 2026-11-27)
-            if (!first && idx >= 0 && !restoring_ && !recalling_ && auto_sb_ && auto_sb_->isChecked() && (modeIndex() == 0 || modeIndex() == 1) && decoderIndex() < 4) {
-                const QString n = kBands[idx].name; const int want = (n == "160" || n == "80" || n == "40") ? 1 : 0;
-                if (modeIndex() != want) setModeIndex(want);
-            }
+            if (!first && !restoring_ && !recalling_) applyAutoSideband();
         }
         noteBand(); heard_ftx_.clear(); emit dialChanged(hz); });   // stations heard on another dial are not where they are now
     connect(bandplan_, &QCheckBox::toggled, this, [this](bool on) { spectrum_->setBandPlan(on); });
@@ -736,7 +733,9 @@ bool ReceiverPanel::recallBand(int i) {
     band_recall_ = true; recalling_ = true;                                               // the old band keeps what it had; no auto sideband over the memory
     if (decoderIndex() != m.decoder) setDecoderIndex(m.decoder);                          // first: a decoder brings its own mode and filter
     setModeIndex(std::clamp(m.mode, 0, 4)); filter_low_ = m.low; setFilterWidth(m.width); setDialHz(m.hz);
-    recalling_ = false; band_recall_ = false; noteBand(); syncFtButtons(); updateStatus(); return true;
+    recalling_ = false; band_recall_ = false;
+    { const double lo = filter_low_, w = filter_width_; const int was = modeIndex(); applyAutoSideband(); if (modeIndex() != was) { filter_low_ = lo; setFilterWidth(w); } }   // a band last used in USB from a digital mode comes back in its own sideband, filter kept (bug 2026-12-01)
+    noteBand(); syncFtButtons(); updateStatus(); return true;
 }
 int ReceiverPanel::saveMemory(const QString& name) {
     for (size_t i = 0; i < memories_.size(); ++i) if (memories_[i].name == name) { memories_[i] = currentMemory(name); refreshMemoryCombo(); mem_combo_->setCurrentIndex(int(i)); return int(i); }
@@ -1170,14 +1169,31 @@ void ReceiverPanel::addCaller(const QString& call, const QString& line) {
 }
 void ReceiverPanel::noteCallWorked(const QString& callIn, int state) {
     const QString call = QString::fromStdString(fireside::qrz::base_call(callIn.toStdString()));
-    if (call.isEmpty()) return; if (call_worked_.size() > 2000) call_worked_.clear(); call_worked_[call] = state;
+    if (call.isEmpty()) return;
+    if (state < 0) { if (needed_wait_.contains(call)) { const QString l = needed_wait_.take(call); queueNeeded(call, l, true); } else needed_unknown_.insert(call); return; }   // no answer possible (no Wavelog, or it is down): hunted unchecked, no wait
+    if (call_worked_.size() > 2000) call_worked_.clear(); call_worked_[call] = state;
+    recolourInfo(call); renderCallers();
+    if (needed_wait_.contains(call)) {                                                                       // a hunted caller held back for this answer
+        const QString l = needed_wait_.take(call);
+        if (state < 1) queueNeeded(call, l); else appLog("receiver", QString("needed DXCC: %1 already worked: not hunted").arg(call));
+    }
     if (state < 1) return;
     for (int i = 0; i < caller_list_.size(); ++i) if (caller_list_[i].call == call && caller_list_[i].needed && !caller_list_[i].manual) {   // the hunt queued it: off again (one that called us, or queued by hand, stays)
         caller_list_.removeAt(i); renderCallers(); appLog("receiver", QString("needed DXCC: %1 already worked: off the queue").arg(call)); break; }
 }
-void ReceiverPanel::queueNeeded(const QString& call, const QString& line) {
+void ReceiverPanel::queueNeeded(const QString& call, const QString& line, bool unchecked) {
     if (call.isEmpty() || call == qso_partner_ || hunted_done_.contains(call)) return;
-    if (call_worked_.value(call, 0) >= 1) return;                                                                // already worked (any band or mode): the hunt is for stations not yet in the log
+    if (call_worked_.value(call, 0) >= 1) return;
+    if (!unchecked && !call_worked_.contains(call) && !needed_unknown_.remove(call)) {                                                           // not known yet: wait for the log's answer (normally well under a second) so a worked station is never called
+        const bool first = !needed_wait_.contains(call); needed_wait_[call] = line;
+        if (first) QTimer::singleShot(5000, this, [this, call] {                                                   // no answer (Wavelog down or slow): hunt it anyway rather than never
+            if (!needed_wait_.contains(call)) return;
+            const QString l = needed_wait_.take(call);
+            appLog("receiver", QString("needed DXCC: %1: no worked-before answer from the log in 5 s, queued unchecked").arg(call));
+            queueNeeded(call, l, true);
+        });
+        return;
+    }                                                                // already worked (any band or mode): the hunt is for stations not yet in the log
     const qint64 now = callersNow();
     if (needed_rest_.contains(call) && now - needed_rest_.value(call) < kNeededRestMs) return;                  // given up on: rests 30 min
     if (moved_on_.contains(call) && now - moved_on_.value(call) < kMovedOnMs) return;                            // removed by hand or just worked: 10 min
@@ -1203,7 +1219,7 @@ void ReceiverPanel::removeCaller(const QString& call) {
     if (call.isEmpty()) return;
     for (int i = 0; i < caller_list_.size(); ++i) if (caller_list_[i].call == call) { caller_list_.removeAt(i); renderCallers(); return; }
 }
-void ReceiverPanel::clearCallers() { caller_list_.clear(); moved_on_.clear(); kept_out_said_.clear(); needed_rest_.clear(); needed_seen_.clear(); hunted_done_.clear(); renderCallers(); }
+void ReceiverPanel::clearCallers() { caller_list_.clear(); moved_on_.clear(); kept_out_said_.clear(); needed_rest_.clear(); needed_seen_.clear(); hunted_done_.clear(); needed_wait_.clear(); needed_unknown_.clear(); renderCallers(); }
 void ReceiverPanel::tickCallers() {
     fadeQsos();
     const qint64 now = callersNow(); bool changed = false;                       // a needed station's CQ not heard for 3 minutes: gone (it comes back with its next CQ)
@@ -1223,6 +1239,22 @@ static QColor tagColour(int tag) {
         default: return QColor("#82aaff");                                                    // new grid, new grid on this band
     }
 }
+static bool plainTag(int tag) { return tag == 0 || tag == 2; }   // NEW / worked: no tag; the callbook text's colour says it (user 2026-12-01)
+QColor ReceiverPanel::infoColour(const QString& call) const {      // the callbook text: green never worked, dark tan worked before, grey not known yet
+    const auto it = call_worked_.constFind(call); if (it == call_worked_.constEnd()) return QColor("#8b93a7");
+    return it.value() < 1 ? QColor("#3ddc84") : QColor("#b08d57");
+}
+void ReceiverPanel::recolourInfo(const QString& call) {
+    if (decoderIndex() == 6) return;
+    QTextCharFormat fmt; fmt.setForeground(infoColour(call)); int n = 0;
+    for (QTextBlock b = dec_text_->document()->lastBlock(); b.isValid() && n < 80; b = b.previous(), ++n) {
+        const QString line = b.text(); const int sep = line.indexOf(kInfoSep); const int at = sep + int(kInfoSep.size()) + kTagCols;
+        if (sep < 0 || line.size() <= at) continue;
+        const auto m = fireside::logbook::parse_ftx_message(fireside::logbook::ftx_line_text(line.left(sep).toStdString()));
+        if (!m.ok || QString::fromStdString(fireside::qrz::base_call(m.from)) != call) continue;
+        QTextCursor c(b); c.setPosition(b.position() + at); c.setPosition(b.position() + int(line.size()), QTextCursor::KeepAnchor); c.mergeCharFormat(fmt);
+    }
+}
 void ReceiverPanel::renderCallers() {
     if (!queue_rows_) return;
     while (caller_list_.size() > kMaxCallers) caller_list_.removeLast();                      // a very busy pile-up: the latest arrivals wait outside
@@ -1240,9 +1272,9 @@ void ReceiverPanel::renderCallers() {
         QString html = QString("<span style='color:#ffffff; font-weight:bold;'>%1</span>").arg(cl.line.toHtmlEscaped().replace(' ', "&nbsp;"));
         if (cl.tag >= 0 || !cl.info.isEmpty()) {
             html += QString("<span style='color:#aab3c5;'>%1</span>").arg(kInfoSep.toHtmlEscaped().replace(' ', "&nbsp;"));
-            if (cl.tag >= 0) html += QString("<span style='color:%1;%2'>%3</span>").arg(tagColour(cl.tag).name(), cl.tag >= fireside::award::kNewDxcc ? " font-weight:bold;" : "",
-                                                                                      QString(fireside::award::tag_text(cl.tag)).leftJustified(kTagCols).toHtmlEscaped().replace(' ', "&nbsp;"));
-            html += QString("<span style='color:#aab3c5;'>%1</span>").arg(cl.info.toHtmlEscaped());
+            html += QString("<span style='color:%1;%2'>%3</span>").arg(tagColour(cl.tag).name(), cl.tag >= fireside::award::kNewDxcc ? " font-weight:bold;" : "",
+                                                                       QString(cl.tag >= 0 && !plainTag(cl.tag) ? fireside::award::tag_text(cl.tag) : "").leftJustified(kTagCols).toHtmlEscaped().replace(' ', "&nbsp;"));
+            html += QString("<span style='color:%1;'>%2</span>").arg(call_worked_.contains(cl.call) ? infoColour(cl.call).name() : QString("#aab3c5"), cl.info.toHtmlEscaped());
         }
         if (cl.manual) html += "<span style='color:#9fb4d8;'>&nbsp;&nbsp;(queued by hand)</span>";
         else if (cl.needed) html += "<span style='color:#f0a8ff;'>&nbsp;&nbsp;(needed DXCC, calling CQ)</span>";
@@ -1484,6 +1516,7 @@ void ReceiverPanel::markWorked(const QString& call, int state) {
     { const QString bc = QString::fromStdString(fireside::qrz::base_call(call.toStdString())); if (tag_by_call_.size() > 500) tag_by_call_.clear(); tag_by_call_[bc] = state;
       for (auto& c : caller_list_) if (c.call == bc) c.tag = state;
       renderCallers(); }
+    if (plainTag(state)) return;                                                                       // NEW / worked: no tag text, the callbook text is coloured instead
     QTextBlock b = dec_text_->document()->lastBlock(); QTextCharFormat fmt; fmt.setForeground(tagColour(state)); if (state >= fireside::award::kNewDxcc) fmt.setFontWeight(QFont::Bold); int n = 0;
     for (; b.isValid() && n < 80; b = b.previous(), ++n) {
         const QString full = b.text(); const int sep = full.indexOf(kInfoSep); if (sep < 0) continue;             // the tag field follows the separator
@@ -1506,7 +1539,7 @@ void ReceiverPanel::showCallInfo(const QString& call, const QString& text) {
           const QTextBlock hb = qso_text_->document()->findBlockByNumber(qso_start_block_); const QString head = QString::fromUtf8("\u2500\u2500 QSO with %1 \u2500\u2500").arg(b);
           if (hb.isValid() && hb.text() == head) { QTextCursor c(hb); c.movePosition(QTextCursor::EndOfBlock); QTextCharFormat f; f.setForeground(QColor("#8b93a7")); c.insertText("  " + text, f); }
       } }
-    QTextCharFormat fmt; fmt.setForeground(QColor("#8b93a7")); fmt.setFontWeight(QFont::Normal); fmt.setBackground(Qt::transparent); int n = 0;
+    QTextCharFormat fmt; fmt.setForeground(decoderIndex() == 6 ? QColor("#8b93a7") : infoColour(QString::fromStdString(fireside::qrz::base_call(call.toStdString())))); fmt.setFontWeight(QFont::Normal); fmt.setBackground(Qt::transparent); int n = 0;
     if (decoderIndex() == 6) {                                                    // WSPR: after each spot of this station (its distance is on the line already)
         static const QRegularExpression km(",?\\s*\\d+ km( \\(QRZ\\))?$"); QString info = text; info.remove(km); if (info.trimmed().isEmpty()) return;
         for (QTextBlock b = dec_text_->document()->lastBlock(); b.isValid() && n < 200; b = b.previous(), ++n) {
@@ -1570,6 +1603,12 @@ void ReceiverPanel::setCwPart(QWidget* w) {
     syncGroup();
 }
 int ReceiverPanel::modeGroup() const { return std::max(0, grp_mode_->checkedId()); }
+void ReceiverPanel::applyAutoSideband() {                       // Auto LSB / USB: voice SSB takes the band's sideband (LSB on 160, 80, 40 m; USB above)
+    if (!auto_sb_ || !auto_sb_->isChecked() || !(modeIndex() == 0 || modeIndex() == 1) || decoderIndex() >= 4) return;
+    const int idx = bandIndexOf(dialHz()); if (idx < 0) return;
+    const QString n = kBands[idx].name; const int want = (n == "160" || n == "80" || n == "40") ? 1 : 0;
+    if (modeIndex() != want) setModeIndex(want);
+}
 void ReceiverPanel::applyGroup(int g) {                              // what each group shows; nothing here changes the radio
     if (!grp_mode_) return; { QSignalBlocker b(grp_mode_); if (auto* bt = grp_mode_->button(g)) bt->setChecked(true); }
     mode_pages_->setCurrentIndex(g);
@@ -1587,7 +1626,7 @@ void ReceiverPanel::syncGroup() {                                    // the grou
     applyGroup(g);
 }
 void ReceiverPanel::chooseGroup(int g) {                             // the user clicked Voice / CW / Digi: go to a sensible mode of that group
-    if (g == 0) { if (decoderIndex() != 0) setDecoderIndex(0); setModeIndex(modeIndex() == 3 ? last_voice_mode_ : modeIndex()); }
+    if (g == 0) { if (decoderIndex() != 0) setDecoderIndex(0); setModeIndex(modeIndex() == 3 ? last_voice_mode_ : modeIndex()); applyAutoSideband(); }   // out of FT8 (USB) on 40 m: LSB (bug 2026-12-01)
     else if (g == 1) { if (decoderIndex() > 1) setDecoderIndex(0); setModeIndex(3); }
     else { if (last_digi_ == 4 || last_digi_ == 5) selectFt(last_digi_ == 5); else if (last_digi_ == 6) selectWspr(); else setDecoderIndex(last_digi_); }
     syncGroup(); applyGroup(g);

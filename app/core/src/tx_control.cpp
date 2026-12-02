@@ -691,7 +691,8 @@ VoiceResult TxControl::voice_fm(double mhz, IAudioIn& in, const std::function<bo
     std::unique_ptr<tx::MicChain> mic; std::unique_ptr<tx::FmModulator> fm; std::unique_ptr<tx::AmModulator> amod;
     try {
         tx::MicChainConfig mc = v.chain.mic; mc.sample_rate = 48000; mic = std::make_unique<tx::MicChain>(mc);
-        if (am) { tx::AmTxConfig ac; ac.sample_rate = 48000; ac.depth = kAmDepth; ac.audio_lo_hz = v.am_wide ? 100 : 300; ac.audio_hi_hz = v.am_wide ? 4500 : 3000; amod = std::make_unique<tx::AmModulator>(ac); }
+        if (am) { tx::AmTxConfig ac; ac.sample_rate = 48000; ac.offset_hz = tx::kFmTxOffsetHz; ac.depth = kAmDepth;   // the offset: the DDS is 11.025 kHz low, as for FM (bug 2026-12-02: 0 put the AM carrier 11 kHz below the dial, mostly outside the TX filter, about 1 W)
+            ac.audio_lo_hz = v.am_wide ? 100 : 300; ac.audio_hi_hz = v.am_wide ? 4500 : 3000; amod = std::make_unique<tx::AmModulator>(ac); }
         else { tx::FmTxConfig fc; fc.sample_rate = 48000; fc.deviation_hz = v.fm_deviation_hz; fc.ctcss_hz = v.ctcss_hz; fm = std::make_unique<tx::FmModulator>(fc); }
     } catch (const std::exception& e) { return no(e.what()); }
     if (v.o.tx_ant < 1 || v.o.tx_ant > 3) return no("transmit antenna must be ANT1..ANT3");

@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
                 else if (mode == 1) { code = 401; body = "{\"status\":\"failed\",\"reason\":\"missing or invalid api key\"}"; }
                 else if (p.contains("/api/v2/token")) body = "{\"data\":{\"owner\":\"M0OML\",\"scopes\":[\"qso:write\",\"lookup:read\",\"radio:write\"]}}";
                 else if (p.contains("/api/v2/station")) body = "{\"data\":[{\"id\":3,\"callsign\":\"M0OML\",\"gridsquare\":\"IO92AR\"}]}";
-                else if (p.contains("/api/v2/lookup") && (p.contains("JA1ABC") || p.contains("VK3ABC"))) body = "{\"data\":{\"call_worked\":false,\"call_worked_band\":false,\"call_worked_band_mode\":false}}";   // the hunt's needed stations: never worked
+                else if (p.contains("/api/v2/lookup") && (p.contains("JA1ABC") || p.contains("VK3ABC") || p.contains("VK2ABC"))) body = "{\"data\":{\"call_worked\":false,\"call_worked_band\":false,\"call_worked_band_mode\":false}}";   // the hunt's needed stations: never worked
                 else if (p.contains("/api/v2/lookup")) body = "{\"data\":{\"dxcc\":\"FEDERAL REPUBLIC OF GERMANY\",\"call_worked\":true,\"call_worked_band\":true,\"call_worked_band_mode\":false,\"dxcc_confirmed\":true,\"callbook\":{\"name\":\"Klaus Meyer\",\"gridsquare\":\"JO62\",\"city\":\"Hamburg\",\"email\":\"secret@example.com\"}}}";
                 else if (p.contains("/api/v2/qso") && p.contains("callsign=S57LU") && rl[0] == "GET")       // the repeat-QSO check: the entry logged two minutes ago
                     body = QString("{\"data\":[{\"id\":77,\"call\":\"S57LU\",\"band\":\"40m\",\"mode\":\"FT8\",\"qso_date\":\"%1\"}],\"meta\":{\"total\":1}}")
@@ -218,7 +218,7 @@ int main(int argc, char** argv) {
                 clk += 4 * 60000; r->tickCallers(); step("hunt: no CQ heard for 3 min: off the queue (a caller stays)", !r->callersText().contains("JA1ABC") && r->callersText().contains("CALL7X"));
                 r->addDecodedText("100530  -12  0.2 1100 ~  CQ VK3ABC QF22\n"); r->endQso("VK3ABC", true); clk += 20 * 60000;
                 r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK3ABC QF22\n"); step("hunt: worked: not hunted again this session", !r->callersText().contains("VK3ABC"));
-                r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK2ABC QF56\n"); step("hunt: another station from the same unconfirmed country still is", r->isNeededCaller("VK2ABC"));
+                r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK2ABC QF56\n"); step("hunt: another station from the same unconfirmed country still is (once the log says it is not worked)", waitFor([&] { return r->isNeededCaller("VK2ABC"); }));
                 lp->setHunt(false); r->addDecodedText("102545  -12  0.2 1300 ~  CQ ZL1ABC RF72\n"); step("hunt: untick: nothing more is queued", !r->callersText().contains("ZL1ABC"));
                 r->clearCallers(); }
             r->clearDecoded();
@@ -689,9 +689,10 @@ int main(int argc, char** argv) {
             r->setDecoderIndex(0); r->setModeIndex(1); r->clearDecoded(); step("FT8 file again", r->loadFile(QString::fromStdString(base + "_ft8.wav"))); r->setPlaying(false); for (int i = 0; i < 40; ++i) r->advance(4800);      // part-way in, then pick the decoder: it must restart the recording on a slot boundary
             r->setDecoderIndex(4); for (int i = 0; i < 700 && !r->decodedText().contains("CQ M0OML IO91"); ++i) { r->advance(4800); if (i > 150) QThread::msleep(15); }
             step("FT8 chosen part-way through a file, from LSB, still decodes (and switches to USB)", r->decodedText().contains("CQ M0OML IO91") && r->modeIndex() == 0);
-            r->markWorked("M0OML", 0); step("decoded line tagged NEW", r->decodedText().contains(QString::fromUtf8("\u2502 NEW")));
+            r->markWorked("M0OML", 0); step("NEW: no tag text (the callbook text goes green instead)", !r->decodedText().contains(QString::fromUtf8("\u2502 NEW")));
+            r->markWorked("M0OML", fireside::award::kNewGrid); step("decoded line tagged new grid", r->decodedText().contains(QString::fromUtf8("\u2502 new grid")));
             { const QStringList ls = r->decodedText().split('\n', Qt::SkipEmptyParts); int col = -1; bool same = true; for (const QString& l : ls) if (l.contains(" ~ ")) { const int c = l.indexOf(QChar(0x2502)); if (col < 0) col = c; else if (c != col) same = false; }
-              step("decoder columns fixed: the separator in one column on every line", col > 40 && same); } r->markWorked("M0OML", 2); step("tag added only once per line", !r->decodedText().contains("worked") && r->decodedText().count("NEW") == 1); std::remove((base + "_ft8.wav").c_str()); }
+              step("decoder columns fixed: the separator in one column on every line", col > 40 && same); } r->markWorked("M0OML", 2); r->markWorked("M0OML", fireside::award::kNewGrid); step("tag added only once per line, no worked tag", !r->decodedText().contains("worked") && r->decodedText().count("new grid") == 1); std::remove((base + "_ft8.wav").c_str()); }
         {   // FT4: the same, 7.5 s slots
             auto slot = fireside::decode::synth_ft4("CQ M0OML IO92", 1000, 48000, 0.3, 0.3); std::vector<std::complex<float>> z(slot.size()); for (size_t i = 0; i < slot.size(); ++i) z[i] = {slot[i], 0.0f}; write(base + "_ft4.wav", z);
             step("FT4 file", r->loadFile(QString::fromStdString(base + "_ft4.wav"))); r->setPlaying(false); r->clearDecoded(); r->setDecoderIndex(5);

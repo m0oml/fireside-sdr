@@ -200,7 +200,8 @@ private:
 // above the DDS. Audio: high-pass at audio_lo_hz, a hard clip at +-1, low-pass at audio_hi_hz (regular 300-3000 Hz: ~6 kHz on air; wide 100-4500 Hz:
 // ~9 kHz), clamp. Envelope = carrier x (1 + depth x audio): depth <= 0.95, so it never reaches zero (no over-modulation, no splatter from it).
 // Scaled so the envelope peak (1 + depth) is 1: the carrier is 1 / (1 + depth) of full scale.
-struct AmTxConfig { double sample_rate = 48000, offset_hz = 0, audio_lo_hz = 300, audio_hi_hz = 3000, depth = 0.95; };
+struct AmTxConfig { double sample_rate = 48000, offset_hz = kFmTxOffsetHz,   // the DDS sits 11.025 kHz low for AM as for FM (a default of 0 put the carrier 11 kHz below the dial, bug 2026-12-02)
+                    audio_lo_hz = 300, audio_hi_hz = 3000, depth = 0.95; };
 class AmModulator {
 public:
     explicit AmModulator(const AmTxConfig& c);    // throws std::invalid_argument (depth 0.1..0.95, audio 50 <= lo < hi <= 5000 Hz, offset + hi within 0.45 x rate)

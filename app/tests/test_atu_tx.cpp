@@ -1376,7 +1376,10 @@ TEST(am_over_writes_powersdrs_am_setup_keeps_the_carrier_and_stays_within_25_w) 
         std::vector<std::complex<double>> x; for (size_t i = iq.size() - 48000; i < iq.size() - 4800; ++i) x.push_back(std::conj(iq[i]));   // undo the mirror
         std::complex<double> c(0, 0); for (size_t i = 0; i < x.size(); ++i) c += x[i] * std::polar(1.0, -2 * M_PI * 11025.0 * double(i) / 48000);
         double emin = 9; for (auto& z : x) emin = std::min(emin, std::abs(z));
-        CHECK(std::abs(c) / double(x.size()) > 0.0); CHECK(emin > 0.0);                                    // the carrier is there, the envelope never reaches zero
+        std::complex<double> c0(0, 0); for (auto& z : x) c0 += z;                                         // what sits on the DDS itself
+        double amp = 0; for (auto& z : x) amp += std::abs(z); amp /= double(x.size());
+        std::printf("  AM %s: carrier %.3f at +11025 Hz, %.3f on the DDS (envelope mean %.3f)\n", wide ? "wide" : "regular", std::abs(c) / double(x.size()), std::abs(c0) / double(x.size()), amp);
+        CHECK(std::abs(c) / double(x.size()) > 0.5 * amp); CHECK(std::abs(c0) < 0.05 * std::abs(c)); CHECK(emin > 0.0);   // the carrier on the dial, not 11 kHz low on the DDS (bug 2026-12-02); the envelope never reaches zero
         // the next SSB over is back to the SSB set-up
         r.tx->set_k(5, 11150); r.sim.band = 5; const auto t1 = std::chrono::steady_clock::now(); txc::VoiceOptions s; s.peak_w = 5;
         auto ssb = r.tx->voice(14.20, mic, [&] { return std::chrono::steady_clock::now() - t1 < std::chrono::milliseconds(600); }, s);

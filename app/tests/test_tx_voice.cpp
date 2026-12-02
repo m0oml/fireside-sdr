@@ -138,7 +138,7 @@ TEST(fm_tx_rejects_bad_settings) {
 }
 TEST(am_tx_carrier_never_overmodulated_and_inside_its_bandwidth) {   // AM transmit (2026-11-28)
     for (bool wide : {false, true}) {
-        tx::AmTxConfig c; c.offset_hz = 11025; c.audio_lo_hz = wide ? 100 : 300; c.audio_hi_hz = wide ? 4500 : 3000; tx::AmModulator m(c);
+        tx::AmTxConfig c; CHECK_NEAR(c.offset_hz, tx::kFmTxOffsetHz, 1e-9); c.audio_lo_hz = wide ? 100 : 300; c.audio_hi_hz = wide ? 4500 : 3000; tx::AmModulator m(c);
         CHECK_NEAR(m.carrier(), 1.0 / 1.95, 1e-9);
         std::vector<float> silent(4800, 0.0f); std::vector<tx::cf> q; m.process(silent.data(), silent.size(), q);
         double env0 = 0; for (size_t i = 2400; i < q.size(); ++i) env0 += std::abs(q[i]); env0 /= double(q.size() - 2400);

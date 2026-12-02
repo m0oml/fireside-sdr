@@ -526,7 +526,7 @@ void LogPanel::pushRadioIfChanged() {
 // ---------------------------------------------------------------- worked-before tags for decoded FT8/FT4 stations: one cached, read-only lookup per callsign (no callbook), one request at a time
 void LogPanel::checkWorked(const QString& callIn) {
     const QString call = callIn.trimmed().toUpper();
-    if (!configured() || !valid_call(call.toStdString()) || call == my_call_->text().toUpper()) return;
+    if (!configured() || !valid_call(call.toStdString()) || call == my_call_->text().toUpper()) { emit callWorked(call, -1); return; }   // no answer will come: "unknown" now (the hunt does not wait)
     const QString key = call + "|" + QString::fromStdString(band_for_hz(rx_->dialHz())) + "|" + currentMode();
     const auto it = worked_cache_.constFind(key); if (it != worked_cache_.constEnd()) { emitWorked(call, it.value()); return; }
     if (!worked_queue_.contains(key) && worked_queue_.size() < 40) worked_queue_ << key;
@@ -542,7 +542,7 @@ void LogPanel::pumpWorked() {
             const QJsonObject d = QJsonDocument::fromJson(r->readAll()).object().value("data").toObject();
             const int st = !d.value("call_worked").toBool() ? 0 : !d.value("call_worked_band_mode").toBool() ? 1 : 2;
             worked_cache_.insert(key, st); emitWorked(p[0], st);
-        }
+        } else emit callWorked(p[0], -1);                                                                         // Wavelog unreachable: "unknown", so the hunt goes ahead
         QTimer::singleShot(250, this, [this] { worked_busy_ = false; pumpWorked(); });                              // gentle on the server: at most four lookups a second
     });
 }

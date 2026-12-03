@@ -22,6 +22,8 @@ public:
     // Reads up to `frames` interleaved S32_LE frames; returns frames read, 0 = nothing within timeout_s. Recovers from xruns internally. Throws IoError.
     virtual size_t read(int32_t* interleaved, size_t frames, double timeout_s) = 0;
     virtual uint64_t xruns() const { return 0; }
+    virtual uint64_t bus_lost() const { return 0; }       // the part of xruns() lost on the bus before it reached us (FireWire cycles); the rest = our reader too slow
+    virtual uint64_t bus_errors() const { return 0; }     // packets that arrived damaged or out of sequence (not counted in xruns())
     virtual std::string describe() const = 0;
 };
 // Opens a capture-only hw PCM (e.g. "hw:CARD=FLEX5000,DEV=0", or ALSA's "null" for tests). Throws IoError (also when built without ALSA).
@@ -32,7 +34,7 @@ PcmCaps probe_alsa_pcm(const std::string& device);          // opens capture, qu
 inline float s32_to_float(int32_t v) { return float(double(v) / 2147483648.0); }
 
 struct CaptureStats {
-    uint64_t frames = 0, reads = 0, empty_reads = 0, xruns = 0;
+    uint64_t frames = 0, reads = 0, empty_reads = 0, xruns = 0, bus_lost = 0, bus_errors = 0;
     std::vector<double> sum_sq, peak;                       // per channel, full-scale = 1.0
     double rms(size_t ch) const { return frames ? std::sqrt(sum_sq[ch] / double(frames)) : 0.0; }
 };

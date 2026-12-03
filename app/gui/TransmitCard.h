@@ -196,8 +196,12 @@ private:
     QCheckBox* auto_seq_ = nullptr; std::unique_ptr<fireside::seq::Sequencer> seq_; std::function<QString()> my_grid_;
     void pauseReceive(); QString resumeReceive();        // receive pauses for an over (the slot so far decoded first) and comes back after it
     fireside::seq::Sequencer& sequencer(); int test_tries_ = 0;
-    static constexpr int kNeededTries = 4;                                         // a needed-DXCC station calling CQ: this many tries, then it rests 30 min (user 2026-11-29)
+    static constexpr int kNeededTries = 6;                                         // a needed-DXCC station calling CQ: this many tries, then it rests 30 min (user 2026-11-29; 6 from 2026-12-03)
     bool needed_pending_ = false; void callNeeded();
+    QCheckBox* hunt_idle_ = nullptr; bool huntIdle() const;            // "Call needed when idle": the hunt answers while only listening
+public:
+    QCheckBox* huntIdleBox() const { return hunt_idle_; }
+private:
     static constexpr int kCallerTries = 3;                                         // a waiting caller answered by auto mode: this many tries, then the next one
     void takeLog();
     fireside::txc::PcmFactory pcmFactory() const;

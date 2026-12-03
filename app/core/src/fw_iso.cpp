@@ -462,6 +462,8 @@ size_t FwIsoPcm::read(int32_t* out, size_t frames, double timeout_s) {
 }
 
 uint64_t FwIsoPcm::xruns() const { std::lock_guard<std::mutex> l(m_); return overflows_ + stats_.lost_cycles; }
+uint64_t FwIsoPcm::bus_lost() const { std::lock_guard<std::mutex> l(m_); return stats_.lost_cycles; }
+uint64_t FwIsoPcm::bus_errors() const { std::lock_guard<std::mutex> l(m_); return stats_.dbc_breaks + stats_.rejected; }
 AmdtpStats FwIsoPcm::stats() const { std::lock_guard<std::mutex> l(m_); return stats_; }
 std::string FwIsoPcm::describe() const {
     return "FLEX-5000 direct FireWire stream, " + std::to_string(rate_) + " Hz, " + std::to_string(channels_) + " ch (" + (rx_ ? rx_->describe() : std::string("closed")) + ")";

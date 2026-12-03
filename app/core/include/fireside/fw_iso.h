@@ -186,6 +186,8 @@ public:
     double rate() const override { return double(rate_); }
     size_t read(int32_t* interleaved, size_t frames, double timeout_s) override;   // throws IoError once the stream has failed
     uint64_t xruns() const override;                      // ring overflows + bus cycles lost
+    uint64_t bus_lost() const override;                   // bus cycles lost (the rest of xruns() = ring overflows: our reader too slow)
+    uint64_t bus_errors() const override;                 // DBC breaks + rejected packets
     std::string describe() const override;
     AmdtpStats stats() const;
     void close();                                         // stops the worker and restores the radio (idempotent; also the destructor)

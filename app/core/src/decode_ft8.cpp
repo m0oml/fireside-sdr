@@ -419,14 +419,30 @@ std::vector<Ft8Message> decode_slot_with(const float* audio, size_t n, HashTable
     for (int pass = 0; pass < (quick ? 1 : kPasses); ++pass) {
         monitor_t mon; monitor_config_t cfg = {200.0f, 3000.0f, kRate, kTimeOsr, kFreqOsr, ft4 ? FTX_PROTOCOL_FT4 : FTX_PROTOCOL_FT8}; monitor_init(&mon, &cfg);
         for (size_t pos = 0; pos + size_t(mon.block_size) <= resid.size() && mon.wf.num_blocks < mon.wf.max_blocks; pos += size_t(mon.block_size)) monitor_process(&mon, resid.data() + pos);
-        ftx_candidate_t cand[kMaxCand]; const int nc = ftx_find_candidates(&mon.wf, kMaxCand, cand, kMinScore);
+        ftx_candidate_t cand[kMaxCand]; const int nc0 = ftx_find_candidates(&mon.wf, kMaxCand, cand, kMinScore);
+        std::vector<ftx_candidate_t> cands(cand, cand + nc0); std::vector<double> synth_f;              // synth_f[i - nc0]: the focus frequency a targeted candidate is for
+        if (quick && pass == 0) {                                                                    // targeted: the QSO partner's answer is often too weak to make the candidate list on a
+            const int nf = std::min<int>(int(focus.size()), 2);                                      // crowded band (A41HA at -21, 2026-12-03): try the deep stage on a grid at its frequency
+            for (int fi = 0; fi < nf; ++fi)
+                for (double df = -kFocusHz + 2.5; df < kFocusHz; df += 5.0)                          // the deep stage refines +-2.5 Hz ...
+                    for (double t : ft4 ? std::vector<double>{0.5} : std::vector<double>{0.2, 0.6, 1.0, 1.4, 1.8, 2.2}) {   // ... and +-0.2 s (FT4 searches all times)
+                        const double bins = (focus[size_t(fi)] + df) * mon.symbol_period - mon.min_bin, tb = t / mon.symbol_period;
+                        if (bins < 0 || bins + 8 > mon.wf.num_bins) continue;
+                        ftx_candidate_t c{}; c.score = 0; c.freq_offset = int16_t(std::floor(bins)); c.freq_sub = uint8_t(std::min<long>(mon.wf.freq_osr - 1, std::lround((bins - std::floor(bins)) * mon.wf.freq_osr)));
+                        c.time_offset = int16_t(std::floor(tb)); c.time_sub = uint8_t(std::min<long>(mon.wf.time_osr - 1, std::lround((tb - std::floor(tb)) * mon.wf.time_osr)));
+                        cands.push_back(c); synth_f.push_back(focus[size_t(fi)]);
+                    }
+        }
+        const int nc = int(cands.size()); std::vector<double> got_f;                                  // got_f: where this pass decoded something
         struct New { uint8_t tones[FT4_NN]; double f0, t_s; bool deep = false; };
         std::unique_ptr<demod::SlotSpectrum> spec;                                                // the slot's FFT for the deep stage, made when first needed                 // FT4_NN (105) > FT8_NN (79): room for either
         std::vector<New> fresh; std::vector<double> deep_f;                                      // frequencies the FT4 deep stage has searched this pass
         for (int i = 0; i < nc && int(decoded.size()) < kMaxMsgs; ++i) {
-            const ftx_candidate_t* c = &cand[i]; ftx_message_t msg; ftx_decode_status_t st; bool fallback = false; int ap_type = 0; double deep_f0 = -1, deep_t = 0;
-            if (!ftx_decode_candidate(&mon.wf, c, kLdpcIter, &msg, &st)) {
-                bool got = kOsdSums != 0 && decode_fallback(&mon.wf, c, ft4, &msg);
+            const ftx_candidate_t* c = &cands[size_t(i)]; ftx_message_t msg; ftx_decode_status_t st; bool fallback = false; int ap_type = 0; double deep_f0 = -1, deep_t = 0;
+            const bool synth = i >= nc0;                                                             // a targeted candidate: the deep stage only, unless that frequency already decoded
+            if (synth && std::any_of(got_f.begin(), got_f.end(), [&](double f) { return std::fabs(f - synth_f[size_t(i - nc0)]) < kFocusHz; })) continue;
+            if (synth || !ftx_decode_candidate(&mon.wf, c, kLdpcIter, &msg, &st)) {
+                bool got = !synth && kOsdSums != 0 && decode_fallback(&mon.wf, c, ft4, &msg);
                 const double fc = (mon.min_bin + c->freq_offset + double(c->freq_sub) / mon.wf.freq_osr) / mon.symbol_period;
                 const bool tried = ft4 && std::any_of(deep_f.begin(), deep_f.end(), [&](double f) { return std::fabs(f - fc) < 2.0; });   // FT4 searches all times: once per frequency is enough
                 const bool near_focus = std::any_of(focus.begin(), focus.end(), [&](double f) { return std::fabs(f - fc) < kFocusHz; });
@@ -477,6 +493,7 @@ std::vector<Ft8Message> decode_slot_with(const float* audio, size_t n, HashTable
                 if (ts_ >= mon.wf.time_osr) { ++to; ts_ = 0; } if (fs_ >= mon.wf.freq_osr) { ++fo; fs_ = 0; }
                 if (fo >= 0 && fo + 8 <= mon.wf.num_bins) { at.time_offset = int16_t(to); at.time_sub = uint8_t(ts_); at.freq_offset = int16_t(fo); at.freq_sub = uint8_t(fs_); }   // off the waterfall's edge: the candidate's place
             }
+            got_f.push_back(nw.f0);
             Ft8Message m; m.time = label; m.snr = estimate_snr(&mon.wf, &at, nw.tones, ft4); m.freq = nw.f0; m.text = text; m.dt = nw.t_s; m.ap = ap_type;
             out.push_back(std::move(m)); fresh.push_back(nw);
         }

@@ -1,4 +1,5 @@
 #include "TransmitCard.h"
+#include "AppLog.h"
 #include "fireside/eeprom.h"
 #include "CwSidetone.h"
 #include "PcAudioFeed.h"
@@ -105,6 +106,10 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
     send_ = new QPushButton("Send"); send_->setToolTip("Transmit the message in the next slot of the chosen parity (no question: Stop cancels a queued send). Receive pauses only for the over itself.");
     auto_seq_ = new QCheckBox("Auto sequence + log"); auto_seq_->setChecked(true);
     auto_seq_->setToolTip("Double-click a decoded CQ or caller to reply. Each answer moves the QSO on (report, R-report, RR73, 73), repeated up to 6 times; the finished QSO is logged to Wavelog. Send with a CQ message calls CQ the same way.");
+    hunt_idle_ = new QCheckBox("Call needed when idle");
+    hunt_idle_->setToolTip("With Auto sequence: while you are only listening (no QSO, no CQ), a needed-DXCC station heard calling CQ (the Log tab's hunt) is answered by itself, "
+        "%1 tries; afterwards back to listening, no CQ. Calling CQ or Auto CQ works as before. Stop, unticking this or Auto sequence, or disarming ends it.");
+    hunt_idle_->setToolTip(hunt_idle_->toolTip().arg(kNeededTries));
     ft_clear_ = new QCheckBox("Clear freq"); ft_clear_->setChecked(true);
     ft_clear_->setToolTip("CQ: if someone is on our transmit frequency (heard in the last 2 minutes), move to the middle of the widest clear gap (300-2700 Hz). A frequency that is already clear is kept.");
     ft_repeat_ = new QCheckBox("Attended CQ"); ft_repeat_->setToolTip("Keep calling while you are here, until Stop: CQ 6 times in one slot, listen for 4 slots, then CQ 6 times in the other slot, and so on. "
@@ -159,7 +164,7 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
                          "a station answering is worked (Auto sequence) and then back to CQ. Press again, or Stop, to end it. Stop, a safety stop, a band change or lost receive end it too.");
     ft_repeat_->setVisible(false);                                                       // its state is the Auto CQ button now (kept as the cycle's switch)
     auto* rowp = new QHBoxLayout; rowp->setSpacing(8); rowp->addWidget(ft_w_); rowp->addWidget(auto_cq_); rowp->addStretch(1); rowp->addWidget(ft_repeat_); rowp->addWidget(stop_);
-    ft_box_ = part({row({ft_mode_, ft_hz_, ft_clear_}), row({ft_par_, auto_seq_}), row({cq_text_, cq_}, false), row({ft_msg_, send_}, false), rowp});
+    ft_box_ = part({row({ft_mode_, ft_hz_, ft_clear_}), row({ft_par_, auto_seq_, hunt_idle_}), row({cq_text_, cq_}, false), row({ft_msg_, send_}, false), rowp});
     digi_part_ = new QWidget(this); { auto* v = new QVBoxLayout(digi_part_); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(6); v->addWidget(ft_box_); }   // FT8 / FT4, or the WSPR beacon (buildWspr)
     burst_ = new QPushButton("1750"); burst_->setToolTip("FM: hold to send the 1750 Hz tone burst while you transmit (older repeaters open on it). At most 1 s per press.");
     burst_->setVisible(false); connect(burst_, &QPushButton::pressed, this, [this] { burst_down_ = true; }); connect(burst_, &QPushButton::released, this, [this] { burst_down_ = false; });
@@ -220,10 +225,16 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
       connect(rx_, &ReceiverPanel::modeChanged, this, fm_controls); connect(voice_mode_, &QComboBox::currentIndexChanged, this, fm_controls); fm_controls(); }
     if (!no_settings()) { QSettings q("fireside", "transmit"); power_->setValue(q.value("tune_w", 3).toDouble()); thr_->setCurrentIndex(std::clamp(q.value("thr", 2).toInt(), 0, 6)); auto_restore_->setChecked(q.value("auto_restore", true).toBool()); if (am_wide_) am_wide_->setChecked(q.value("am_wide", false).toBool()); mirror_->setChecked(q.value("mirror_q", true).toBool());
                            ft_msg_->setText(q.value("ft_msg", ft_msg_->text()).toString()); cq_text_->setText(q.value("cq_text").toString()); ft_hz_->setValue(q.value("ft_hz", 1500).toInt()); ft_w_->setValue(q.value("ft_w", 5).toDouble());
-                           ft_mode_->setCurrentIndex(q.value("ft_mode", 0).toInt()); ft_par_->setCurrentIndex(q.value("ft_par", 0).toInt()); auto_seq_->setChecked(q.value("auto_seq", true).toBool()); ft_clear_->setChecked(q.value("ft_clear", true).toBool()); 
+                           ft_mode_->setCurrentIndex(q.value("ft_mode", 0).toInt()); ft_par_->setCurrentIndex(q.value("ft_par", 0).toInt()); auto_seq_->setChecked(q.value("auto_seq", true).toBool()); hunt_idle_->setChecked(q.value("hunt_idle", false).toBool()); ft_clear_->setChecked(q.value("ft_clear", true).toBool()); 
                            space_ptt_->setChecked(q.value("space_ptt", false).toBool()); mic_ptt_->setChecked(q.value("mic_ptt", true).toBool()); key_ptt_->setChecked(q.value("key_ptt", false).toBool()); }
     for (auto* c : {space_ptt_, mic_ptt_, key_ptt_}) connect(c, &QCheckBox::toggled, this, [this] { saveState(); });   // after loading: remembered
-    connect(auto_seq_, &QCheckBox::toggled, this, [this](bool on) { if (!on && seq_) seq_->stop(); saveState(); });
+    connect(auto_seq_, &QCheckBox::toggled, this, [this](bool on) { if (!on && seq_) seq_->stop(); hunt_idle_->setEnabled(on); saveState(); });
+    hunt_idle_->setEnabled(auto_seq_->isChecked());
+    connect(hunt_idle_, &QCheckBox::toggled, this, [this](bool on) {                       // the hunt answers while only listening, then back to listening (user 2026-12-02)
+        saveState(); if (on) auto_hold_ = false;                                            // ticking it is the operator's go-ahead (as CQ / Send)
+        report(on ? "Call needed when idle: listening for needed-DXCC stations calling CQ; one is answered by itself, then back to listening (no CQ). Untick or Stop to end it."
+                  : "Call needed when idle: off (needed stations are still queued; only CQ / Auto CQ calls them).");
+        if (on) QTimer::singleShot(0, this, [this] { neededHeard(QString()); }); });   // one already waiting at the top: now
     connect(power_, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this] { saveState(); }); connect(thr_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveState(); });
     connect(auto_restore_, &QCheckBox::toggled, this, [this] { saveState(); });
     last_band_ = txm::band_of(rx_->dialHz());
@@ -588,19 +599,24 @@ void TransmitCard::cancelQso(const QString& call) {
     if (keyed) follow_pending_ = true;                                                       // the aborted over's end runs autoNext: it needs this to go on (bug 2026-11-30: it stayed silent)
     updateButtons();
 }
-void TransmitCard::neededHeard(const QString&) {     // only while auto mode is calling CQ (user 2026-11-29): never from idle, never during a QSO
+bool TransmitCard::huntIdle() const {                 // "Call needed when idle": nothing on the air, queued, or in progress (no QSO, no CQ, no beacon)
+    return hunt_idle_ && hunt_idle_->isChecked() && !(seq_ && seq_->active()) && !att_pause_ && !worker_running_ && !ft_pending_ && !wspr_on_ && !follow_pending_;
+}
+void TransmitCard::neededHeard(const QString&) {     // while auto mode is calling CQ (user 2026-11-29), or idle with "Call needed when idle" (2026-12-02); never during a QSO
     const bool calling_cq = (seq_ && seq_->active() && seq_->stage() == fireside::seq::Stage::Cq) || att_pause_;
-    if (!auto_seq_->isChecked() || auto_hold_ || rx_hold_ || !tx_ || !tx_->armed() || qsoActive() || !calling_cq) return;
+    if (!auto_seq_->isChecked() || auto_hold_ || rx_hold_ || !tx_ || !tx_->armed() || qsoActive() || !(calling_cq || huntIdle())) return;
     if (worker_running_) { needed_pending_ = true; return; }                                    // our CQ is on the air: right after it
     callNeeded();
 }
 void TransmitCard::callNeeded() {
     needed_pending_ = false;
     const bool calling_cq = (seq_ && seq_->active() && seq_->stage() == fireside::seq::Stage::Cq) || att_pause_;
-    if (!auto_seq_->isChecked() || auto_hold_ || rx_hold_ || !tx_ || !tx_->armed() || qsoActive() || !calling_cq || worker_running_) return;
+    const bool idle = !calling_cq && huntIdle();
+    if (!auto_seq_->isChecked() || auto_hold_ || rx_hold_ || !tx_ || !tx_->armed() || qsoActive() || !(calling_cq || idle) || worker_running_) return;
     const auto c = rx_->nextCaller(auto_tried_); if (c.first.isEmpty() || !rx_->isNeededCaller(c.first)) return;   // the top is the needed station (unless one was queued by hand)
-    ft_timer_->stop(); ft_pending_.reset(); endAttPause(); if (seq_) seq_->stop();                // the CQ waiting for its slot gives way; Attended CQ stays ticked
-    from_cq_ = true; follow_pending_ = true; autoNext();                                         // autoNext answers the queue's top; afterwards, back to CQ
+    if (calling_cq) { ft_timer_->stop(); ft_pending_.reset(); endAttPause(); if (seq_) seq_->stop(); }   // the CQ waiting for its slot gives way; Attended CQ stays ticked
+    if (idle) appLog("transmit", QString("needed DXCC: %1 heard while idle: answering (Call needed when idle)").arg(c.first));
+    from_cq_ = calling_cq; follow_pending_ = true; autoNext();                                   // autoNext answers the queue's top; afterwards back to CQ, or (idle) to listening
 }
 void TransmitCard::autoNext() {                         // auto mode, a QSO (or a 2-try call) has ended: answer the next station waiting in the callers area
     if (rx_hold_ || auto_hold_ || !follow_pending_ || !auto_seq_->isChecked() || !tx_ || !tx_->armed() || worker_running_ || ft_pending_ || (seq_ && seq_->active())) return;   // (an over still running: the run's end calls this again)
@@ -956,7 +972,7 @@ void TransmitCard::autoArm() {
 }
 void TransmitCard::stopEverything(const QString& why) {
     // after Stop nothing answers by itself until the operator sends, calls or double-clicks (auto_hold_)
-    ++stop_gen_; auto_hold_ = true; ft_timer_->stop(); ft_pending_.reset(); endAttPause(); if (wspr_on_) wsprOff(""); { QSignalBlocker b(ft_repeat_); ft_repeat_->setChecked(false); } follow_pending_ = false; auto_tried_.clear(); from_cq_ = false;
+    ++stop_gen_; auto_hold_ = true; ft_timer_->stop(); ft_pending_.reset(); endAttPause(); if (wspr_on_) wsprOff(""); { QSignalBlocker b(ft_repeat_); ft_repeat_->setChecked(false); } follow_pending_ = false; auto_tried_.clear(); from_cq_ = false; if (hunt_idle_ && hunt_idle_->isChecked()) { QSignalBlocker b(hunt_idle_); hunt_idle_->setChecked(false); saveState(); }   // Stop also ends "Call needed when idle"
     if (seq_) { seq_->stop(); noteSeqEnd(false); }                                           // a logged QSO stopped during its RR73 repeats is still done
     extCancel(); if (tx_) tx_->abort(); report(why); updateButtons();
 }
@@ -1047,7 +1063,7 @@ void TransmitCard::loadState() {                         // worker thread, right
 void TransmitCard::saveState() {
     if (no_settings()) return;
     QSettings q("fireside", "transmit"); q.setValue("tune_w", power_->value()); q.setValue("thr", thr_->currentIndex()); q.setValue("auto_restore", auto_restore_->isChecked()); if (am_wide_) q.setValue("am_wide", am_wide_->isChecked()); q.setValue("mirror_q", mirror_->isChecked());
-    q.setValue("auto_seq", auto_seq_->isChecked()); q.setValue("ft_msg", ft_msg_->text()); q.setValue("cq_text", cq_text_->text()); q.setValue("ft_hz", ft_hz_->value()); q.setValue("ft_clear", ft_clear_->isChecked()); q.setValue("ft_w", ft_w_->value()); q.setValue("ft_mode", ft_mode_->currentIndex()); q.setValue("ft_par", ft_par_->currentIndex()); q.setValue("space_ptt", space_ptt_->isChecked()); q.setValue("mic_ptt", mic_ptt_->isChecked()); q.setValue("key_ptt", key_ptt_->isChecked());
+    q.setValue("auto_seq", auto_seq_->isChecked()); q.setValue("hunt_idle", hunt_idle_->isChecked()); q.setValue("ft_msg", ft_msg_->text()); q.setValue("cq_text", cq_text_->text()); q.setValue("ft_hz", ft_hz_->value()); q.setValue("ft_clear", ft_clear_->isChecked()); q.setValue("ft_w", ft_w_->value()); q.setValue("ft_mode", ft_mode_->currentIndex()); q.setValue("ft_par", ft_par_->currentIndex()); q.setValue("space_ptt", space_ptt_->isChecked()); q.setValue("mic_ptt", mic_ptt_->isChecked()); q.setValue("key_ptt", key_ptt_->isChecked());
     if (!tx_ || worker_running_) return;
     QDir().mkpath(cfg_dir());
     std::ofstream(mem_path().toStdString()) << tx_->memory().to_text();

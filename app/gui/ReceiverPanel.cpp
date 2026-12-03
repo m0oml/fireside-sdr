@@ -684,6 +684,24 @@ void ReceiverPanel::updateStatus() {
     if (!rx_ant_text_.isEmpty()) s += (s.isEmpty() ? "" : "   |   ") + QString("RX %1").arg(rx_ant_text_ == "RX1IN" ? QString("RX1 IN") : rx_ant_text_);
     if (!heard_note_.isEmpty()) s += (s.isEmpty() ? "" : "   |   ") + heard_note_;
     if (st.live) s += QString("   |   %1 xruns%2").arg(qulonglong(st.xruns), 5).arg(st.stream_dead ? ", STREAM DEAD (all zero > 1 s)" : "");
+    if (st.live) {                                                                    // the log: each rise of the xrun count, with the band and whether we were keyed (80 m worst, user 2026-12-02: RF into the FireWire, or the PC?)
+        const quint64 x = st.xruns, xb = st.xrun_bus, xe = st.bus_errors; const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (!xr_init_ || x < xr_logged_ || xe < xr_err_logged_) { xr_init_ = true; xr_logged_ = x; xr_bus_logged_ = xb; xr_err_logged_ = xe; xr_ms_ = now; xr_first_ms_ = 0; xr_keyed_ = false; }
+        xr_keyed_ |= tx_on_dial_;
+        const bool rose = x > xr_logged_ || xe > xr_err_logged_;
+        if (rose && xr_first_ms_ == 0) xr_first_ms_ = now;                              // when this burst started (to line up with slot ends / overs)
+        if (rose && now - xr_ms_ >= 10000) {                                            // at most one line per 10 s
+            const int bi = bandIndexOf(dialHz());
+            const quint64 bus = xb - xr_bus_logged_, all = x - xr_logged_, over = all >= bus ? all - bus : 0;
+            const QDateTime first = QDateTime::fromMSecsSinceEpoch(xr_first_ms_).toUTC();
+            const double in_slot = std::fmod(double(xr_first_ms_ % 60000) / 1000.0, 15.0);
+            appLog("stream", QString("%1 xrun(s) in the last %2 s (total %3): %4 overflow (Fireside slow to read), %5 bus cycles lost (cable / RF), %6 damaged packets; first at %7 UTC (FT8 slot +%8 s); on %9 (%10 MHz), %11")
+                                 .arg(qulonglong(all)).arg((now - xr_ms_) / 1000).arg(qulonglong(x)).arg(qulonglong(over)).arg(qulonglong(bus)).arg(qulonglong(xe - xr_err_logged_))
+                                 .arg(first.toString("HH:mm:ss.z")).arg(in_slot, 0, 'f', 1)
+                                 .arg(bi >= 0 ? QString(kBands[bi].name) + " m" : QString("no band")).arg(dialHz() / 1e6, 0, 'f', 4).arg(xr_keyed_ ? "transmitting in that time" : "receive only"));
+            xr_logged_ = x; xr_bus_logged_ = xb; xr_err_logged_ = xe; xr_ms_ = now; xr_first_ms_ = 0; xr_keyed_ = tx_on_dial_;
+        } else if (!rose && now - xr_ms_ >= 10000) { xr_ms_ = now; xr_keyed_ = tx_on_dial_; }   // a quiet 10 s: the next line counts from here
+    }
     if (st.frames_dropped || st.audio_dropped) s += QString("   |   dropped %1 frames, %2 audio").arg(qulonglong(st.frames_dropped), 5).arg(qulonglong(st.audio_dropped), 5);
     if (!note_.isEmpty()) s += (s.isEmpty() ? "" : "   |   ") + note_;
     if (status_->text() != s) { status_->setText(s); status_->setToolTip(s); }
@@ -1115,7 +1133,8 @@ void ReceiverPanel::addDecodedText(const QString& t0) {
         const QString ln = blk.text(); const auto m = fireside::logbook::parse_ftx_message(fireside::logbook::ftx_line_text(ln.toStdString()));
         if (!m.ok || m.from.empty()) continue;
         { const QStringList fw = ln.split(' ', Qt::SkipEmptyParts); bool okf = false; const double hz = fw.size() > 3 ? fw[3].toDouble(&okf) : 0;
-          if (okf && hz > 0 && !is_me(m.from, me)) heard_ftx_.append({QDateTime::currentMSecsSinceEpoch(), hz, ln.left(6)}); }   // where stations are (a clear frequency for our CQ); our own over, decoded off the radio's leakage while keyed, is not one
+          if (okf && hz > 0 && !is_me(m.from, me)) heard_ftx_.append({QDateTime::currentMSecsSinceEpoch(), hz, ln.left(6)});
+          if (okf && hz >= 100 && hz <= 4000 && !is_me(m.from, me)) { if (heard_hz_.size() > 1000) heard_hz_.clear(); heard_hz_[QString::fromStdString(fireside::qrz::base_call(m.from))] = hz; } }   // where each station transmits: the focus once we call it   // where stations are (a clear frequency for our CQ); our own over, decoded off the radio's leakage while keyed, is not one
         const bool mentions_me = !me.isEmpty() && (is_me(m.to, me) || is_me(m.from, me) || ln.left(ln.indexOf(kInfoSep) < 0 ? ln.size() : ln.indexOf(kInfoSep)).contains(" " + me + " "));
         if (m.cq || (mentions_me && !is_me(m.from, me))) emit decodedCall(QString::fromStdString(m.from));     // worked-before / callbook: CQ callers and stations mentioning me only (user 2026-11-20)
         if (m.cq) emit cqDecoded(QString::fromStdString(m.from));
@@ -1219,7 +1238,8 @@ void ReceiverPanel::removeCaller(const QString& call) {
     if (call.isEmpty()) return;
     for (int i = 0; i < caller_list_.size(); ++i) if (caller_list_[i].call == call) { caller_list_.removeAt(i); renderCallers(); return; }
 }
-void ReceiverPanel::clearCallers() { caller_list_.clear(); moved_on_.clear(); kept_out_said_.clear(); needed_rest_.clear(); needed_seen_.clear(); hunted_done_.clear(); needed_wait_.clear(); needed_unknown_.clear(); renderCallers(); }
+void ReceiverPanel::clearCallers() { caller_list_.clear(); moved_on_.clear(); kept_out_said_.clear(); needed_rest_.clear(); needed_wait_.clear(); needed_unknown_.clear(); renderCallers(); }   // the hunt's worked/cancelled memory stays: a band change must not bring back a station just worked (T77C called again, 2026-12-03)
+void ReceiverPanel::forgetHunted() { hunted_done_.clear(); needed_seen_.clear(); call_worked_.clear(); }
 void ReceiverPanel::tickCallers() {
     fadeQsos();
     const qint64 now = callersNow(); bool changed = false;                       // a needed station's CQ not heard for 3 minutes: gone (it comes back with its next CQ)
@@ -1359,7 +1379,9 @@ void ReceiverPanel::placeQsoCancel() {                    // the x sits at the r
 void ReceiverPanel::setQsoPartner(const QString& call) {
     const QString b = QString::fromStdString(fireside::qrz::base_call(call.toStdString()));
     if (b == qso_partner_) return;
-    qso_partner_ = b; removeCaller(b); pushFocus();                            // replying to a caller answers them; the partner's frequency goes first
+    qso_partner_ = b; removeCaller(b);
+    if (!b.isEmpty() && !focus_.contains(b) && heard_hz_.contains(b)) focus_[b] = {heard_hz_.value(b), QDateTime::currentMSecsSinceEpoch()};   // we call them (their CQ): their first answer is looked for hard at their frequency too (A41HA at -21, 2026-12-03)
+    pushFocus();                                                                 // replying to a caller answers them; the partner's frequency goes first
     if (!b.isEmpty() && qso_text_) { qso_text_->moveCursor(QTextCursor::End); QTextCursor c = qso_text_->textCursor(); if (!qso_text_->document()->isEmpty()) c.insertBlock();
         QTextCharFormat f; f.setForeground(QColor("#8b93a7")); c.setBlockFormat(QTextBlockFormat()); c.insertText(QString::fromUtf8("\u2500\u2500 QSO with %1 \u2500\u2500").arg(b), f); if (info_by_call_.contains(b)) c.insertText("  " + info_by_call_.value(b), f); qso_start_block_ = qso_text_->document()->blockCount() - 1; qso_text_->verticalScrollBar()->setValue(qso_text_->verticalScrollBar()->maximum()); }
     placeQsoCancel();
@@ -1367,6 +1389,7 @@ void ReceiverPanel::setQsoPartner(const QString& call) {
 void ReceiverPanel::endQso(const QString& call, bool done) {               // the sequence finished: a closing line, and the pane takes callers again
     const QString b = QString::fromStdString(fireside::qrz::base_call(call.toStdString()));
     const bool by_hand = !done && !b.isEmpty() && b == cancelled_call_;
+    if (!b.isEmpty() && done) { call_worked_[b] = 2; hunted_done_.insert(b); recolourInfo(b); }        // worked now: the cached 'never worked' answer from before the QSO must not hunt them again
     if (!b.isEmpty() && needed_seen_.contains(b)) { if (done || by_hand) hunted_done_.insert(b); else needed_rest_.insert(b, callersNow()); }   // the hunt: worked, or ended by hand with the x = not again this session (user 2026-11-30); no answer = rest 30 min
     const bool cancelled = !done && !b.isEmpty() && b == cancelled_call_; if (cancelled) cancelled_call_.clear();
     if (!b.isEmpty()) { removeCaller(b); if (done || cancelled) { moved_on_.insert(b, callersNow()); kept_out_said_.remove(b); } }   // ended by hand (the x): not queued again for 10 min either   // off the callers list; worked: not back for 10 min. Given up on: back as soon as they call again (they may have heard us late)

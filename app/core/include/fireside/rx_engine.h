@@ -25,6 +25,7 @@ struct RxStatus {
     bool am_locked = false; double am_carrier_hz = 0;      // synchronous AM: the loop holds the carrier, and where it is (Hz from the dial)
     size_t fft_size = 0;
     uint64_t samples = 0, audio_samples = 0, frames = 0, frames_dropped = 0, audio_dropped = 0, xruns = 0;
+    uint64_t xrun_bus = 0, bus_errors = 0;               // of xruns: lost on the bus (RF / cable); xruns - xrun_bus = our reader too slow. bus_errors: damaged packets
 };
 struct RxOptions { dsp::ReceiveConfig rc; dsp::DemodConfig dc; size_t fft = 4096; size_t max_frames = 256, max_audio = 48000 * 2; bool threaded = true; };
 

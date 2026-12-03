@@ -69,7 +69,7 @@ size_t RxEngine::process_locked(size_t n) {
     st_.samples += got; st_.audio_samples += audio.size();
     st_.signal_dbfs = chain_->signal_dbfs(); st_.agc_gain_db = chain_->demod().agc_gain_db(); st_.am_locked = chain_->demod().am_locked(); st_.am_carrier_hz = chain_->demod().am_carrier_hz(); st_.ctcss_heard_hz = chain_->demod().ctcss_heard_hz(); st_.tone_open = chain_->demod().tone_open();
     for (float a : audio) { if (audio_.size() >= opt_.max_audio) { audio_.pop_front(); ++st_.audio_dropped; } audio_.push_back(a); }
-    if (auto* live = dynamic_cast<PcmIqSource*>(src_.get())) { st_.xruns = live->stats().xruns; st_.stream_dead = live->stream_dead(); }
+    if (auto* live = dynamic_cast<PcmIqSource*>(src_.get())) { const auto cs = live->stats(); st_.xruns = cs.xruns; st_.xrun_bus = cs.bus_lost; st_.bus_errors = cs.bus_errors; st_.stream_dead = live->stream_dead(); }
     return got;
 }
 size_t RxEngine::advance(size_t n) {

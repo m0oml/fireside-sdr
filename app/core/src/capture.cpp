@@ -33,7 +33,7 @@ void PcmIqSource::account(const int32_t* d, size_t frames) {
     for (size_t f = 0; f < frames; ++f) for (size_t c = 0; c < ch; ++c) {
         const double v = double(s32_to_float(d[f * ch + c])); stats_.sum_sq[c] += v * v; stats_.peak[c] = std::max(stats_.peak[c], std::fabs(v));
     }
-    stats_.frames += frames; ++stats_.reads; stats_.xruns = pcm_->xruns();
+    stats_.frames += frames; ++stats_.reads; stats_.xruns = pcm_->xruns(); stats_.bus_lost = pcm_->bus_lost(); stats_.bus_errors = pcm_->bus_errors();
     std::vector<dsp::cf> iq(frames); for (size_t f = 0; f < frames; ++f) iq[f] = dsp::cf(s32_to_float(d[f * ch + size_t(ci_)]), s32_to_float(d[f * ch + size_t(cq_)]));
     bool zero = true; for (const auto& v : iq) if (v.real() != 0.0f || v.imag() != 0.0f) { zero = false; break; }
     zero_run_ = zero ? zero_run_ + frames : 0;                                      // time-based: independent of how the PCM chunks its reads
@@ -42,7 +42,7 @@ void PcmIqSource::account(const int32_t* d, size_t frames) {
 size_t PcmIqSource::read_raw(std::vector<int32_t>& out, size_t frames, double timeout_s) {
     const size_t ch = size_t(pcm_->channels()); buf_.resize(frames * ch);
     const size_t got = pcm_->read(buf_.data(), frames, timeout_s);
-    if (got == 0) { ++stats_.empty_reads; stats_.xruns = pcm_->xruns(); return 0; }
+    if (got == 0) { ++stats_.empty_reads; stats_.xruns = pcm_->xruns(); stats_.bus_lost = pcm_->bus_lost(); stats_.bus_errors = pcm_->bus_errors(); return 0; }
     account(buf_.data(), got); out.insert(out.end(), buf_.begin(), buf_.begin() + long(got * ch)); return got;
 }
 size_t PcmIqSource::read(std::vector<dsp::cf>& out, size_t n) {

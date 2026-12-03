@@ -10,9 +10,9 @@ using namespace fireside; using dsp::cf;
 namespace {
 // 8-channel fake: ch0/1 = a complex tone (I/Q), ch2 = constant, the rest silent. Can serve short reads, time out, xrun or fail.
 struct FakePcm : IPcm {
-    int ch = 8; double fs = 48000; double tone_hz = 1000, amp = 0.5; uint64_t pos = 0, xr = 0;
+    int ch = 8; double fs = 48000; double tone_hz = 1000, amp = 0.5; uint64_t pos = 0, xr = 0, bl = 0;
     size_t max_per_read = 1u << 30; int empty_reads_before_data = 0; bool fail = false, silent = false; int32_t ch2_value = 0;
-    int channels() const override { return ch; } double rate() const override { return fs; } uint64_t xruns() const override { return xr; }
+    int channels() const override { return ch; } double rate() const override { return fs; } uint64_t xruns() const override { return xr; } uint64_t bus_lost() const override { return bl; }
     std::string describe() const override { return "fake pcm"; }
     size_t read(int32_t* out, size_t frames, double) override {
         if (fail) throw IoError("fake: device gone");
@@ -71,7 +71,7 @@ TEST(capture_dead_flag_is_independent_of_read_size) {
     }
 }
 TEST(capture_reports_xruns_and_propagates_device_errors) {
-    FakePcm* raw; auto s = src_of(raw); std::vector<cf> x; raw->xr = 3; s->read(x, 512); CHECK_EQ(s->stats().xruns, uint64_t(3));
+    FakePcm* raw; auto s = src_of(raw); std::vector<cf> x; raw->xr = 3; raw->bl = 2; s->read(x, 512); CHECK_EQ(s->stats().xruns, uint64_t(3)); CHECK_EQ(s->stats().bus_lost, uint64_t(2));
     raw->fail = true; CHECK_THROWS(s->read(x, 512), IoError);
 }
 TEST(capture_rejects_bad_channel_indices_and_null_pcm) {

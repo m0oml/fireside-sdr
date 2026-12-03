@@ -198,7 +198,7 @@ int main(int argc, char** argv) {
                   step("hunt: the v1 key goes in the body, never the URL; JSON with the QSL fields is asked for", !in_url && in_body); }
                 step("hunt: Germany and France confirmed; Japan (requested) and Australia (worked) still needed",
                      !lp->dxccNeeded("DL9XX") && !lp->dxccNeeded("F4ABC") && lp->dxccNeeded("JA1ABC") && lp->dxccNeeded("VK3ABC"));
-                r->clearCallers(); r->clearDecoded();
+                r->clearCallers(); r->forgetHunted(); r->clearDecoded();
                 r->addDecodedText("094800  -9  0.1 2000 ~  M0OML CALL7X JN11\n");
                 r->addDecodedText("094815  -12  0.2 1100 ~  CQ JA1ABC PM95\n094815  -5  0.1 1400 ~  CQ DL9XX JO31\n");
                 step("hunt: a needed station calling CQ goes to the top, above a caller; a confirmed one is not queued",
@@ -220,10 +220,13 @@ int main(int argc, char** argv) {
                 r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK3ABC QF22\n"); step("hunt: worked: not hunted again this session", !r->callersText().contains("VK3ABC"));
                 r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK2ABC QF56\n"); step("hunt: another station from the same unconfirmed country still is (once the log says it is not worked)", waitFor([&] { return r->isNeededCaller("VK2ABC"); }));
                 lp->setHunt(false); r->addDecodedText("102545  -12  0.2 1300 ~  CQ ZL1ABC RF72\n"); step("hunt: untick: nothing more is queued", !r->callersText().contains("ZL1ABC"));
-                r->clearCallers(); }
+                r->clearCallers(); r->forgetHunted(); }
             r->clearDecoded();
             {   // the QSO pane during a QSO: only the partner (and our overs); anyone else calling waits in the callers area; the end is marked
-                r->setDecoderIndex(4); r->clearQso(); r->setQsoPartner("DK0ULR");
+                r->setDecoderIndex(4); r->clearQso();
+                r->addDecodedText("093745 -19  0.2 1733 ~  CQ A41ZZ LL93\n"); r->setQsoPartner("A41ZZ");      // we call a CQ: their answer is looked for hard at their frequency
+                { const auto fz = r->decoderFocus(); step("focus: calling a station's CQ puts its frequency first for the quick decode", !fz.empty() && std::fabs(fz[0] - 1733) < 1); }
+                r->clearQso(); r->setQsoPartner("DK0ULR");
                 step("QSO pane: the header carries the lookup details", r->qsoPaneText().contains("QSO with DK0ULR") && r->qsoPaneText().contains("Klaus, Ulm"));
                 r->clearQso(); r->setQsoPartner("SP9NEW"); r->showCallInfo("SP9NEW", "Jan, Krakow, Poland"); step("QSO pane: details arriving later are added to the header once", r->qsoPaneText().count("Jan, Krakow, Poland") == 1);
                 r->showCallInfo("SP9NEW", "Jan, Krakow, Poland"); step("QSO pane: not twice", r->qsoPaneText().count("Jan, Krakow") == 1);
@@ -1052,21 +1055,38 @@ int main(int argc, char** argv) {
                             step("attended CQ: a typed message goes out", until([&] { return tc->busy(); }));
                             step("attended CQ: after it, back to CQ", until([&] { return !tc->busy() && tc->messageText().startsWith("CQ M0OML") && (tc->sendQueued() || tc->busy()); }));
                             if (sb5) sb5->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10);
-                            {   // the needed-DXCC hunt: a needed station heard calling CQ while we CQ is called after our over (4 tries); never from idle
-                                auto* lp2 = w.logPanel(); lp2->setConfirmedForTests({"DL2AL"}); rx->clearCallers();
+                            {   // the needed-DXCC hunt: a needed station heard calling CQ while we CQ is called after our over (6 tries); never from idle
+                                auto* lp2 = w.logPanel(); lp2->setConfirmedForTests({"DL2AL"}); rx->clearCallers(); rx->forgetHunted();
                                 tc->setAttendedCallsForTests(6); tc->attendedBox()->setChecked(true); tc->cqButton()->click(); pump(2);
                                 step("hunt: our CQ goes out", until([&] { return tc->busy(); }));
                                 const long long kh = (long long)std::floor(wall() / 7.5) - 1;
                                 rx->addDecodedText(label(kh * 7.5) + " -12  0.2 1100 ~  CQ JA1ABC PM95\n"); pump(2);
                                 step("hunt: heard during our over: queued at the top, our over is not cut short", rx->isNeededCaller("JA1ABC") && tc->busy());
-                                step("hunt: after our CQ, the needed station is called (4 tries), Attended CQ stays ticked",
+                                step("hunt: after our CQ, the needed station is called (6 tries), Attended CQ stays ticked",
                                      until([&] { return !tc->busy() && tc->messageText().startsWith("JA1ABC M0OML") && (tc->sendQueued() || tc->busy()); })
-                                     && tc->statusText().contains("needed DXCC") && tc->statusText().contains("4 tries") && tc->attendedBox()->isChecked());
-                                if (sb5) sb5->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10); rx->clearCallers();
+                                     && tc->statusText().contains("needed DXCC") && tc->statusText().contains("6 tries") && tc->attendedBox()->isChecked());
+                                if (sb5) sb5->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10); rx->clearCallers(); rx->forgetHunted();
                                 const long long ki = (long long)std::floor(wall() / 7.5) - 1;
                                 rx->addDecodedText(label(ki * 7.5) + " -12  0.2 1100 ~  CQ VK3ABC QF22\n"); pump(20);
                                 step("hunt: not calling CQ: a needed station is only queued, nothing is sent", rx->isNeededCaller("VK3ABC") && !tc->sendQueued() && !tc->busy());
-                                lp2->setHunt(false); rx->clearCallers();
+                                tc->huntIdleBox()->setChecked(true); pump(2);                                         // "Call needed when idle": the one waiting at the top is answered now
+                                step("hunt when idle: ticked, the needed station waiting is called (6 tries), no CQ",
+                                     until([&] { return tc->messageText().startsWith("VK3ABC M0OML") && (tc->sendQueued() || tc->busy()); })
+                                     && tc->statusText().contains("needed DXCC") && !tc->attendedBox()->isChecked());
+                                if (sb5) sb5->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10); rx->clearCallers(); rx->forgetHunted();
+                                step("hunt when idle: Stop unticks it and nothing is queued", !tc->huntIdleBox()->isChecked() && !tc->sendQueued() && !tc->busy());
+                                tc->huntIdleBox()->setChecked(true); pump(2);
+                                const long long kj = (long long)std::floor(wall() / 7.5) - 1;
+                                rx->addDecodedText(label(kj * 7.5) + " -12  0.2 1100 ~  CQ JA1ABC PM95\n"); pump(2);
+                                step("hunt when idle: a needed station heard calling CQ while only listening is answered",
+                                     until([&] { return tc->messageText().startsWith("JA1ABC M0OML") && (tc->sendQueued() || tc->busy()); }));
+                                if (sb5) sb5->click(); for (int i = 0; i < 300 && tc->busy(); ++i) pump(1); pump(10); rx->clearCallers(); rx->forgetHunted();
+                                tc->huntIdleBox()->setChecked(false); pump(2);
+                                rx->endQso("ZL1ABC", true); rx->clearCallers(); pump(2);                                // worked, then a band change (T77C called again, 2026-12-03)
+                                const long long kw = (long long)std::floor(wall() / 7.5) - 1;
+                                rx->addDecodedText(label(kw * 7.5) + " -12  0.2 1100 ~  CQ ZL1ABC RF72\n"); pump(20);
+                                step("hunt: a station worked this session is not hunted again after a band change", !rx->isNeededCaller("ZL1ABC") && !tc->sendQueued() && !tc->busy());
+                                lp2->setHunt(false); rx->clearCallers(); rx->forgetHunted();
                             }
                             tc->setMaxTriesForTests(0); tc->setAttendedCallsForTests(0); tc->setAttendedPauseForTests(-1);
                         }

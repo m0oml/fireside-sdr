@@ -300,3 +300,47 @@ TEST(ft8_quick_pass_before_our_over_finds_a_weak_answer_at_the_callers_frequency
     std::printf("  weak answer before our over: plain quick %d/%d (%.2f s each), focused %d/%d (%.2f s each)\n", plain, kTrials, t_plain / kTrials, focused, kTrials, t_focus / kTrials);
     CHECK(focused >= plain); CHECK(focused > plain); CHECK(t_focus / kTrials < 1.5);
 }
+
+TEST(ft8_quick_pass_targeted_search_at_the_partners_frequency_finds_nothing_in_noise) {
+    // the targeted deep search (a grid of tries at the QSO partner's frequency, a-priori decoding of messages to us) must not make up answers
+    int falses = 0; std::string seen;
+    for (uint32_t seed = 1; seed <= 40; ++seed) {
+        std::vector<float> noise(size_t(48000 * 14.5), 0.0f); add_noise(noise, 1.0, 900 + seed);
+        Ft8Options o; o.my_call = "M0OML"; Ft8Decoder d(o); d.set_focus({1733.0, 900.0}); std::string out;
+        for (size_t i = 0; i < noise.size(); i += 4800) d.process(noise.data() + i, std::min<size_t>(4800, noise.size() - i), out);
+        d.peek(out); if (!out.empty()) { ++falses; seen += out; }
+    }
+    if (falses) std::printf("  false decodes in noise:\n%s", seen.c_str());
+    CHECK(falses == 0);
+}
+
+TEST(ft8_quick_pass_on_a_crowded_band_finds_a_weak_first_answer_at_the_called_stations_frequency) {
+    // 2026-12-03, 40 m at night: we called A41HA's CQ; their -21 answer was missed by the quick pass before our next over (no focus: their
+    // frequency was only noted for stations calling us) and found 2 s later by the full decode. Here: 24 stronger stations, the weak answer at
+    // the frequency they called CQ on. The quick pass told that frequency should find it more often than without.
+    const std::string msg = "M0OML A41ZZ -21"; int plain = 0, focused = 0, full = 0; const int kTrials = 12; double t_focus = 0, t_plain = 0;
+    const char* others[] = {"CQ DL1ABC JO62", "G4XYZ F5ABC -07", "CQ SP9XX KN09", "EA3AA OK1BB R-11", "CQ I2ABC JN45", "ON4XX PA3YY RR73", "CQ UR5AA KO50", "HB9AA DJ2BB -03",
+                            "CQ YO3XX KN34", "LZ1AA SV1BB JM07", "CQ 9A2AA JN75", "S51AA OE3BB 73", "CQ LY2AA KO24", "ES1AA YL2BB R-02", "CQ OH2AA KP20", "SM5AA LA3BB -12",
+                            "CQ CT1AA IM58", "EI2AA GM3BB RR73", "CQ HA5AA JN97", "OM3AA OK2BB -09", "CQ 4X1AA KM72", "UA3AA R2BB R+01", "CQ TA1AA KN41", "SV2AA Z31BB 73"};
+    const double snr_env = std::getenv("CROWD_SNR") ? std::atof(std::getenv("CROWD_SNR")) : -19.5;
+    for (int k = 0; k < kTrials; ++k) {
+        const double snr_db = snr_env - 0.25 * (k % 4);
+        const double s = std::sqrt(0.045 / (std::pow(10.0, snr_db / 10.0) * 2500.0 / 24000.0));      // the weak one (amplitude 0.3) at snr_db in 2500 Hz, as the test above
+        auto slot = synth_ft8(msg, 1733, 48000, 0.3, 0.5 + 0.02 * k);
+        for (int i = 0; i < 24; ++i) {                                                                   // the others: 6 to 15 dB stronger, spread 250-2900 Hz
+            const double hz = 250 + i * 110 + 17 * ((k + i) % 5); if (std::fabs(hz - 1733) < 60) continue;
+            add(slot, synth_ft8(others[i], hz, 48000, 0.3 * std::pow(10.0, (6.0 + (i * 7 + k) % 10) / 20.0), 0.3 + 0.1 * ((i + k) % 8)));
+        }
+        add_noise(slot, s, 300 + uint32_t(k)); slot.resize(size_t(48000 * 14.5));
+        for (int f = 0; f < 2; ++f) {
+            Ft8Options o; o.my_call = "M0OML"; Ft8Decoder d(o); std::string out;
+            if (f) d.set_focus({1733.0});
+            for (size_t i = 0; i < slot.size(); i += 4800) d.process(slot.data() + i, std::min<size_t>(4800, slot.size() - i), out);
+            const auto t0 = std::chrono::steady_clock::now(); d.peek(out); const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (f) t_focus = std::max(t_focus, dt); else t_plain = std::max(t_plain, dt); if (has(out, msg)) ++(f ? focused : plain);
+        }
+        { auto whole = slot; whole.resize(size_t(48000 * 15.2), 0.0f); Ft8Options o; o.my_call = "M0OML"; if (has(run(whole, o), msg)) ++full; }   // the full decode at the slot's end
+    }
+    std::printf("  crowded band, weak first answer: quick %d/%d, quick + focus %d/%d (slowest %.2f s, plain %.2f s), full decode %d/%d\n", plain, kTrials, focused, kTrials, t_focus, t_plain, full, kTrials);
+    CHECK(focused >= kTrials - 1); CHECK(focused > plain); CHECK(t_focus < t_plain + 0.3);            // the targeted tries cost little next to the pass itself (decided before our slot)
+}

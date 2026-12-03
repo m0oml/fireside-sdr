@@ -185,7 +185,9 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
         sb->setStyleSheet("QStatusBar { border-top: 1px solid #2a3142; } QStatusBar::item { border: 0; } QStatusBar QLabel { padding: 0 10px; }");
         false_ = new QLabel; psu_ = new QLabel; pa_temp_ = new QLabel;
         false_->setToolTip("Weak and a-priori (a1/a2) decodes thrown away because a callsign has a prefix no country uses, or the locator is impossible for the callsign");
-        psu_->setToolTip("The radio's 13.8 V supply, measured by the radio (PA board). On transmit: the lowest reading during the over. Red below 12.5 V or at 15 V and above");
+        psu_->setToolTip("The radio's 13.8 V supply as the radio measures it, on its PA board (as PowerSDR's ZZRV), so after the DC lead, the fuse and the internal wiring.\n"
+                         "Receive: smoothed over about 10 s (as FlexRadio's own monitor did). Transmit: the average over the over, at the PA: it reads lower by the drop in the lead and the radio, "
+                         "not your supply sagging.\nColoured on receive only: amber below 13.0 V, red below 12.5 V or at 15 V and above");
         pa_temp_->setToolTip("The PA temperature sensor. Amber from 70 C, red from 100 C");
         sb->addPermanentWidget(false_); sb->addPermanentWidget(psu_); sb->addPermanentWidget(pa_temp_);
         auto* t = new QTimer(this); t->setInterval(250); connect(t, &QTimer::timeout, this, &MainWindow::pollStatusBar); t->start(); pollStatusBar();
@@ -218,15 +220,19 @@ void MainWindow::pollStatusBar() {
     const auto v = s.read_pa_adc(fireside::txm::kAdcSupply);
     const auto tc = keyed ? std::nullopt : s.read_pa_adc(fireside::txm::kAdcTemp);           // the temperature changes slowly: read on receive
     auto colour = [](QLabel* l, const char* c) { l->setStyleSheet(c ? QString("color: %1; font-weight: 600;").arg(c) : QString()); };
-    if (!v) { psu_->setText("Supply: --"); pa_temp_->setText("PA: --"); colour(psu_, nullptr); colour(pa_temp_, nullptr); was_keyed_ = false; return; }
+    if (!v) { psu_->setText("Supply: --"); pa_temp_->setText("PA: --"); colour(psu_, nullptr); colour(pa_temp_, nullptr); was_keyed_ = false; rx_avg_v_ = 0; tx_n_v_ = 0; return; }
     const double volts = fireside::txm::supply_volts(int(*v));
-    if (keyed) { tx_low_v_ = was_keyed_ ? std::min(tx_low_v_, volts) : volts; was_keyed_ = true; }
-    else if (was_keyed_) { last_tx_low_v_ = tx_low_v_; was_keyed_ = false; }
-    const double shown = keyed ? tx_low_v_ : volts;
-    QString txt = QString(keyed ? "Supply on TX: %1 V" : "Supply: %1 V").arg(shown, 0, 'f', 1);
-    if (!keyed && last_tx_low_v_ > 0) txt += QString("  (last TX %1 V)").arg(last_tx_low_v_, 0, 'f', 1);
+    if (keyed) { if (!was_keyed_) { tx_sum_v_ = 0; tx_n_v_ = 0; } tx_sum_v_ += volts; ++tx_n_v_; was_keyed_ = true; }   // the over's average, not its lowest dip
+    else {
+        if (was_keyed_ && tx_n_v_ > 0) last_tx_v_ = tx_sum_v_ / tx_n_v_;
+        was_keyed_ = false;
+        rx_avg_v_ = rx_avg_v_ > 0 ? 0.1 * volts + 0.9 * rx_avg_v_ : volts;           // FlexRadio's own smoothing (10 % new), here once a second
+    }
+    QString txt;
+    if (keyed) txt = QString("Supply at PA on TX: %1 V").arg(tx_sum_v_ / std::max(1, tx_n_v_), 0, 'f', 1);
+    else { txt = QString("Supply: %1 V").arg(rx_avg_v_, 0, 'f', 1); if (last_tx_v_ > 0) txt += QString("  (last TX %1 V at PA)").arg(last_tx_v_, 0, 'f', 1); }
     psu_->setText(txt);
-    colour(psu_, shown < 12.5 || shown >= 15.0 ? "#ff5252" : shown < 13.0 ? "#ffb454" : nullptr);
+    colour(psu_, keyed ? nullptr : rx_avg_v_ < 12.5 || rx_avg_v_ >= 15.0 ? "#ff5252" : rx_avg_v_ < 13.0 ? "#ffb454" : nullptr);   // judged on receive only (the lead's drop on transmit is not a supply fault)
     if (tc) { const double c = fireside::txm::pa_temp_c(int(*tc)); pa_temp_->setText(QString("PA: %1 \u00B0C").arg(c, 0, 'f', 0)); colour(pa_temp_, c >= 100 ? "#ff5252" : c >= 70 ? "#ffb454" : nullptr); }
 }
 MainWindow::~MainWindow() { if (cat_) cat_->setPttRequest(nullptr); }   // the Transmit card may go first: CAT must not reach it then

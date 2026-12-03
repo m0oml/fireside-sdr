@@ -219,6 +219,7 @@ TEST(fw_iso_pcm_counts_overflow_when_the_reader_falls_behind) {
     FwIsoPcm pcm(b, std::make_unique<FakeRx>(&log), 192000, o, nosleep);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));                                // the fake produces far faster than real time
     CHECK(pcm.xruns() > 0);
+    CHECK_EQ(pcm.bus_lost(), uint64_t(0)); CHECK_EQ(pcm.bus_errors(), uint64_t(0));              // all of it is our reader: none lost on the bus
     std::vector<int32_t> buf(8 * 64); CHECK(pcm.read(buf.data(), 64, 0.1) > 0);
 }
 

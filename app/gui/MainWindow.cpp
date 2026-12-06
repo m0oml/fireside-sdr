@@ -110,6 +110,10 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
         connect(tx_card_, &TransmitCard::logQso, log_panel_, &LogPanel::logAuto);
         connect(tx_card_, &TransmitCard::qsoPartner, receiver_, &ReceiverPanel::setQsoPartner);
         connect(tx_card_, &TransmitCard::qsoEnded, receiver_, &ReceiverPanel::endQso);
+        connect(tx_card_, &TransmitCard::qsoEnded, this, [this](const QString& call, bool done) {   // logged: its messages both ways go into the log's notes
+            if (!done) return; const QString notes = receiver_->qsoNotes(call); if (notes.isEmpty()) return;
+            QTimer::singleShot(10000, log_panel_, [lp = log_panel_, call, notes] { lp->addQsoNotes(call, notes); });   // after Wavelog has taken the QSO itself (logged at the first RR73, often moments ago)
+        });
         connect(receiver_, &ReceiverPanel::qsoCancelRequested, tx_card_, &TransmitCard::cancelQso);
         receiver_->setQsoActiveSource([this] { return tx_card_ && tx_card_->qsoActive(); });   // the queue: a double-click during a QSO queues instead of breaking it off
         connect(tx_card_, &TransmitCard::txSent, receiver_, &ReceiverPanel::addQsoTx);

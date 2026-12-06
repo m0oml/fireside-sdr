@@ -46,6 +46,12 @@ double watts(const PaCal& c, int band, int adc);                  // forward or 
 struct Reading { double fwd_w = 0, rev_w = 0; std::optional<double> swr; };   // swr nullopt: too little power to judge (both <= 1 W)
 // Forward / reflected watts and SWR (capped at 25) for one pair of ADC readings.
 Reading read(const PaCal& c, int band, int adc_fwd, int adc_rev);
+// The PA bridge's own leak: on this radio a phase error in the HPA100 bridge (T5 / C51 suspected, 2026-12-05; left alone) reads as reflected power on
+// a perfect load, rising with frequency. For DISPLAY only, the band's SWR measured on the dummy load (calibration load_swr) is taken off as a
+// reflection coefficient: shown = max(0, raw - leak). The leak's phase against the antenna's reflection is unknown, so the true value lies anywhere
+// in raw +- leak: the transmit gate always judges the RAW reading, never this one. load_swr <= 1 (none measured): unchanged.
+double swr_less_leak(double swr, double load_swr);
+Reading less_leak(const Reading& r, double load_swr);       // reflected watts and SWR with the leak taken off; forward unchanged
 ScaleTable parse_scale_text(const std::string& text);   // "band=10m scale=1.32 [at=13.6] [slope=0.057]" lines; anything out of range or unknown is left as none
 std::string scale_text(const ScaleTable& s);
 }  // namespace fireside::txm

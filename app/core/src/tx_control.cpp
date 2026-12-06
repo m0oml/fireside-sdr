@@ -383,13 +383,14 @@ std::optional<atu::Status> TxControl::atu_report() {              // never along
     return atu_report_locked();
 }
 
-BridgeBurst TxControl::bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p, bool poll_atu) { forget_prep();
+BridgeBurst TxControl::bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p, bool poll_atu, bool null_hold) { forget_prep();
     std::lock_guard<std::mutex> l(op_); BridgeBurst r; Busy b(*this);
     if (!armed_) { r.why_not = "transmit is not armed"; return r; }
     const int band = txm::band_of(mhz * 1e6);
     if (band < 0) { r.why_not = "outside the amateur bands"; return r; }
     if (!(power_w >= 1) || power_w > kBridgeMaxW) { r.why_not = "bridge-null power must be 1..50 W"; return r; }
-    if (!(seconds >= 1) || seconds > (power_w <= kHoldMaxW ? kHoldMaxS : kBridgeMaxS)) { r.why_not = power_w <= kHoldMaxW ? "a carrier of 30 W or less lasts 1..15 s" : "a burst over 30 W lasts 1..4 s"; return r; }
+    if (null_hold) { if (!(seconds >= 1) || seconds > kNullHoldMaxS) { r.why_not = "a bridge-null hold lasts 1..20 s"; return r; } }
+    else if (!(seconds >= 1) || seconds > (power_w <= kHoldMaxW ? kHoldMaxS : kBridgeMaxS)) { r.why_not = power_w <= kHoldMaxW ? "a carrier of 30 W or less lasts 1..15 s" : "a burst over 30 W lasts 1..4 s"; return r; }
     if (!(max_swr >= 1.5) || max_swr > 4.0) { r.why_not = "the SWR limit must be 1.5..4.0"; return r; }
     if (o.tx_ant < 1 || o.tx_ant > 3) { r.why_not = "transmit antenna must be ANT1..ANT3"; return r; }
     const double k = k_at(band, power_w);
@@ -416,7 +417,7 @@ BridgeBurst TxControl::bridge_burst(double mhz, double power_w, double seconds, 
         txm::Reading rd; int af = 0, ar = 0;
         try { af = int(fx_.get("RDAL_OP_READ_PA_ADC", txm::kAdcFwd)); ar = int(fx_.get("RDAL_OP_READ_PA_ADC", txm::kAdcRev)); rd = txm::read(cal_.meter, band, af, ar); }
         catch (const std::exception& e) { gate.unkey(std::string("meter read failed: ") + e.what()); break; }
-        if (p) p({clk_.now() - t0, src.level(), rd});
+        if (p) p({clk_.now() - t0, src.level(), rd, double(ar)});
         gate.report(rd); gate.tick(); if (!gate.keyed()) break;
         const double t = clk_.now() - t0;
         if (t >= std::min(1.0, seconds / 2)) { sf += rd.fwd_w; sr += rd.rev_w; sa += ar; sraw += txm::read(bare, band, af, ar).fwd_w; ++n; if (rd.swr) { ss += *rd.swr; ++ns; } }   // after the soft start: settled

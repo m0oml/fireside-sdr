@@ -131,12 +131,12 @@ void TransmitCard::startWsprOver(double slot_utc) {
     if (!(o.rate > 0)) { wsprOff("WSPR beacon stopped: the radio's playback offers no 8-channel rate."); return; }
     emit txSent(QDateTime::fromMSecsSinceEpoch(qint64(slot_utc * 1000), QTimeZone::UTC).toString("HHmmss"), hz, QString("WSPR %1 %2 %3").arg(QString::fromStdString(call), QString::fromStdString(grid)).arg(wspr::dbm_for_watts(w)));
     run(QString("WSPR beacon: sending %1 %2 %3 dBm at %4 UTC").arg(QString::fromStdString(call), QString::fromStdString(grid)).arg(wspr::dbm_for_watts(w)).arg(hhmm(slot_utc)), true,
-        [this, mhz, w, hz, call, grid, par, o, slot_utc](txc::TxControl& t) {
+        [this, mhz, w, hz, call, grid, par, o, slot_utc, leak = [&] { const int b = txm::band_of(rx_->dialHz()); return b >= 0 ? leak_swr_[size_t(b)] : 0.0; }()](txc::TxControl& t) {
             auto r = t.send_wspr(mhz, call, grid, hz, par, w, o, [this](const txc::Progress& p) { std::lock_guard<std::mutex> l(m_); last_ = p; have_last_ = true; }, {}, 0.3, slot_utc);
             if (r.unkey_failed) { unkey_failed_ = true; return QString("UNKEY FAILED: ") + QString::fromStdString(r.stop); }
             if (!r.sent && !r.why_not.empty()) return QString("Not sent: WSPR ") + QString::fromStdString(r.why_not);
             QString res = QString("WSPR %1 at %2 UTC: %3, %4 W (set %5 W)%6.").arg(r.sent ? "sent" : "stopped", hhmm(r.slot_utc), QString::fromStdString(r.stop))
-                              .arg(r.mean_fwd_w, 0, 'f', 1).arg(w, 0, 'f', 0).arg(r.swr ? QString(", SWR %1").arg(*r.swr, 0, 'f', 2) : QString());
+                              .arg(r.mean_fwd_w, 0, 'f', 1).arg(w, 0, 'f', 0).arg(r.swr ? QString(", SWR %1").arg(txm::swr_less_leak(*r.swr, leak), 0, 'f', 2) : QString());
             unkeyed_utc_ = r.unkeyed_utc;
             if (r.sent && r.mean_fwd_w > 0.1) { last_tx_w_ = r.mean_fwd_w; last_tx_t_ = QDateTime::currentSecsSinceEpoch(); }
             if (r.sent) res += " #sent";

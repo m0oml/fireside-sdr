@@ -15,6 +15,9 @@ TEST(dxcc_entity_counts_calls_as_a_logger_does) {
     CHECK_EQ(ent("KH6ABC").dxcc, std::string("Hawaii"));
     CHECK_EQ(ent("3D2CCC").dxcc, std::string("Conway Reef")); CHECK_EQ(ent("3D2ABC").dxcc, std::string("Fiji"));   // an exact-call entry beats its prefix
     CHECK_EQ(ent("4U0ITU").dxcc, std::string("ITU HQ"));
+    CHECK_EQ(ent("KG4AB").dxcc, std::string("Guantanamo Bay")); CHECK_EQ(ent("KG4R").dxcc, std::string("United States"));   // Guantanamo: KG4 + 2 letters only
+    CHECK_EQ(ent("KG4ABC").dxcc, std::string("United States")); CHECK_EQ(ent("KG4R/P").dxcc, std::string("United States")); CHECK_EQ(ent("KG4AB/P").dxcc, std::string("Guantanamo Bay"));
+    CHECK_EQ(ent("KG4/W1ABC").dxcc, std::string("Guantanamo Bay"));                           // operating from Guantanamo
     CHECK(!ent("G4ABC/MM").ok); CHECK(!ent("G4ABC/AM").ok); CHECK(!ent("<...>").ok); CHECK(!ent("").ok); CHECK(!ent("A/B/C/D").ok);
     CHECK(decode::dxcc_lookup("IT9ABC") && std::string(decode::dxcc_lookup("IT9ABC")->name) == "Sicily");         // the PSK Reporter column keeps cty.dat's own name
 }

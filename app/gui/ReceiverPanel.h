@@ -26,6 +26,7 @@ class RecordController;
 #include "fireside/tx_out.h"
 #include "fireside/capture.h"
 #include "fireside/fw_iso.h"
+#include "fireside/qso_notes.h"
 class QPlainTextEdit; class AudioOut; class FrequencyDisplay; class SMeter; class SpectrumWidget; class WaterfallWidget;
 class QBoxLayout; class QGridLayout; class QVBoxLayout; class QAbstractButton; class QButtonGroup; class QCheckBox; class QComboBox; class QFrame; class QHBoxLayout; class QLabel; class QPushButton; class QSlider; class QSpinBox; class QStackedWidget; class QTimer;
 
@@ -105,6 +106,8 @@ public:
     void setLogFormWidget(QWidget* w);                  // the large log form (hidden until setLogActive(true))
     void setLogActive(bool on);                         // true while the log form is open: hides the Band and Mode/filter cards and shows the form in their place
     void markWorked(const QString& call, int state);
+    QString qsoNotes(const QString& call) const;          // the messages of the QSO with call, both ways, one per line (time, audio Hz, message), for the log's notes
+    QString allTextDir() const { return all_dir_; }
     void forgetHunted();   // tests: forget who the hunt has worked or cancelled this session (clearCallers keeps it)
     void noteCallWorked(const QString& call, int state);   // the log's worked-before answer: a needed-DXCC station already worked (any band or mode) leaves the hunt (user 2026-11-30)
     void addDecodedText(const QString& text);
@@ -293,6 +296,9 @@ private:
     std::function<bool(const QString&)> needed_fn_; QHash<QString, qint64> needed_rest_; QSet<QString> needed_seen_, hunted_done_;
     void queueNeeded(const QString& call, const QString& line, bool unchecked = false);
     QSet<QString> needed_unknown_;   // the log said it cannot answer for this call (no Wavelog, or down): the next hunt look goes ahead unchecked
+    QHash<QString, std::vector<fireside::qsonotes::Line>> qso_lines_; QHash<QString, fireside::qsonotes::Line> last_cq_;   // the log's notes: messages to me from each station, and ours to them; their last CQ
+    QString all_dir_, all_day_;                                                 // the day files of every decode and over (decodes/YYYY-MM-DD.txt), pruned
+    void writeAll(qint64 slot_s, const std::string& line); void noteQsoLine(const QString& call, const fireside::qsonotes::Line& l);
     bool xr_init_ = false, xr_keyed_ = false; quint64 xr_logged_ = 0, xr_bus_logged_ = 0, xr_err_logged_ = 0; qint64 xr_ms_ = 0, xr_first_ms_ = 0;   // the xrun log line
     QHash<QString, QString> needed_wait_;   // hunted CQ callers waiting for the log's worked-before answer before they are queued (bug 2026-12-01: YL2KF called 40 ms after queueing, before Wavelog said it was worked)
     void addCaller(const QString& call, const QString& line); void removeCaller(const QString& call); void renderCallers(); qint64 callersNow() const;

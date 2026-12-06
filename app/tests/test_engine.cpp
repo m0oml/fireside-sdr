@@ -168,3 +168,28 @@ TEST(engine_taps_get_the_live_blocks_and_the_audio_and_never_a_files_blocks) {
         e.set_taps(nullptr, nullptr); e.advance(4800);
     }
 }
+// 2026-12-06: the FT8 decoder's waits and quick decodes ran on the reader thread (under the engine lock) and stalled it for seconds at slot
+// boundaries: millions of stream overflows. A slow decoder (and a slow peek from another thread) must never hold up reading.
+namespace {
+struct SlowDecoder : decode::TextDecoder {
+    std::atomic<size_t> fed{0};
+    void process(const float*, size_t n, std::string& out) override { fed += n; std::this_thread::sleep_for(200ms); out += "x"; }
+    std::string status() const override { return "slow"; }
+    void reset() override {}
+    void peek(std::string& out) override { std::this_thread::sleep_for(1000ms); out += "p"; }
+};
+}
+TEST(engine_slow_decoder_never_holds_up_the_reader) {
+    RxEngine e; e.set_source(std::make_unique<LiveVec>()); e.configure(opts(true, dsp::Mode::USB));
+    auto d = std::make_unique<SlowDecoder>(); auto* dp = d.get(); e.set_decoder(std::move(d)); e.start();
+    std::this_thread::sleep_for(300ms);
+    const uint64_t before = e.status().samples;
+    std::thread peeker([&] { e.peek_decoder(); });                 // a 1 s peek, as before our over
+    std::this_thread::sleep_for(500ms);
+    const uint64_t during = e.status().samples;
+    peeker.join(); std::this_thread::sleep_for(300ms);
+    std::string text; e.take_text(text); e.stop();
+    CHECK(during > before + 48000);                                  // over half a second of 48 kHz read while the peek held the decoder (at least 1 s of samples: no throttle on a test source)
+    CHECK(text.find('p') != std::string::npos && text.find('x') != std::string::npos);   // the decoder still got its audio and the peek its text
+    CHECK(dp->fed.load() > 0);
+}

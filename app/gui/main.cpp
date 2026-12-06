@@ -375,7 +375,7 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
     if (argc > 1 && !std::strcmp(argv[1], "--smoke-settings")) {          // remembered settings, memories, keyboard helpers: with a TEMPORARY settings folder, never the user's
-        QTemporaryDir tmp; QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, tmp.path()); std::string failed;
+        QTemporaryDir tmp; QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, tmp.path()); qputenv("XDG_DATA_HOME", tmp.path().toUtf8()); std::string failed;   // data too (app.log: 2026-12-05 test lines reached the user's log)
         auto step = [&](const char* n, bool good) { if (!good && failed.empty()) failed = n; };
         {
             MainWindow w(false, false, true); auto* r = w.receiver(); r->autoSidebandBox()->setChecked(false); r->setModeIndex(1); r->setAgcIndex(3); r->setFilterWidth(2400); r->setPassbandCuts(300, 2700); r->setFilterShape(2); step("independent cuts", r->cutLow() == 300 && r->cutHigh() == 2700 && r->filterWidth() == 2400); r->setPassbandCuts(5000, 5050); step("cuts keep a sane minimum width", r->cutHigh() - r->cutLow() >= 100); r->setPassbandCuts(300, 2700); r->nrBox()->setChecked(true); r->notchBox()->setValue(1500); step("notch box is notch 1", r->notchesHz().size() == 1 && r->notchesHz()[0] == 1500); r->setNotchesHz({1500, 900, 2200}); step("three notches", r->notchesHz().size() == 3 && r->notchBox()->value() == 1500); r->squelchBox()->setValue(-80);
@@ -662,7 +662,7 @@ int main(int argc, char** argv) {
         return failed.empty() ? 0 : 1;
     }
     if (argc > 1 && !std::strcmp(argv[1], "--smoke-txmem")) {             // CW memories survive a restart (private settings dir, the real one is untouched)
-        QTemporaryDir cfg; if (!cfg.isValid()) { std::puts("txmem FAILED: no temp dir"); return 1; } qputenv("XDG_CONFIG_HOME", cfg.path().toUtf8()); qunsetenv("FIRESIDE_NO_SETTINGS"); QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, cfg.path());
+        QTemporaryDir cfg; if (!cfg.isValid()) { std::puts("txmem FAILED: no temp dir"); return 1; } qputenv("XDG_CONFIG_HOME", cfg.path().toUtf8()); qputenv("XDG_DATA_HOME", cfg.path().toUtf8()); qunsetenv("FIRESIDE_NO_SETTINGS"); QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, cfg.path());
         { TxPanel a; if (!a.setMemory(3, "HELLO DE TEST")) { std::puts("txmem FAILED: store"); return 1; } }
         { TxPanel b; if (b.memoryText(3) != "HELLO DE TEST" || b.memoryText(0) != "CQ DE M0OML") { std::puts("txmem FAILED: not restored"); return 1; } }
         std::puts("txmem ok"); return 0;
@@ -910,6 +910,10 @@ int main(int argc, char** argv) {
                         step("the log gets our measured power (TX_PWR)", tc->recentTxPowerW() > 3.5 && tc->recentTxPowerW() < 6.5);
                         for (int i = 0; i < 300 && tc->sendQueued(); ++i) pump(1);
                         step("done: nothing more queued or keyed", !tc->sendQueued() && !w.simRadio()->keyed && count(1292) == m0 + 6 && tc->qsoText().contains("done"));
+                        {   const QString n = rx->qsoNotes("DK0ULR"); const QStringList nl = n.split('\n');
+                            step("log notes: the QSO both ways, one message per line with time and audio Hz, oldest first",
+                                 nl.size() >= 5 && nl.first().endsWith("DK0ULR M0OML IO92") && n.contains("  1200  M0OML DK0ULR -15") && n.contains("DK0ULR M0OML R-12")
+                                 && n.contains("  1200  M0OML DK0ULR RR73") && nl.last().endsWith("DK0ULR M0OML 73") && QRegularExpression("^\\d\\d:\\d\\d:\\d\\d  ").match(nl.first()).hasMatch()); }
                         const QString qp = rx->qsoPaneText();
                         step("QSO pane: the partner, their messages to me and our transmissions", qp.contains("QSO with DK0ULR") && qp.contains("M0OML DK0ULR -15") && qp.contains("M0OML DK0ULR RR73")
                              && qp.contains("TX") && qp.contains("DK0ULR M0OML R-12") && qp.contains("DK0ULR M0OML 73") && !qp.contains("CQ DK0ULR"));

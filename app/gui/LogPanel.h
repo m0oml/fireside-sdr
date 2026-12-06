@@ -2,6 +2,7 @@
 // The Log tab: this app keeps no logbook of its own. It hands QSOs to the user's Wavelog instance (REST API v2) and keeps a local ADIF safety copy.
 // Receive-only helper: it reads the dial/mode from the receiver and never touches the radio or the transmitter.
 #include <QHash>
+#include <QJsonObject>
 #include <QStringList>
 #include <QDateTime>
 #include <QWidget>
@@ -64,6 +65,7 @@ public:
     QString highlightStatus() const;                                          // "Log read: 108 QSOs, 31 DXCC, 52 grids" (tests)
     const fireside::award::WorkedIndex& workedIndex() const { return index_; }
     bool workedIndexReady() const { return index_ready_; }
+    void addQsoNotes(const QString& call, const QString& notes);   // the QSO just logged automatically: its messages both ways into NOTES (log.adi, unsent.adi, Wavelog)
     void checkWorked(const QString& call);                                    // FT8/FT4 decode: is this station new / new on this band or mode / already worked? (answered through workedKnown; read-only, cached, one request at a time)
     QrzClient* qrz() const { return qrz_; }                                    // QRZ.com callbook (its settings card is on this tab)
     void setQrzCredentials(const QString& user, const QString& password);   // what the QRZ fields show (tests)
@@ -85,6 +87,7 @@ private:
     static constexpr qint64 kRepeatS = 15 * 60;
     struct LastAuto { fireside::logbook::Qso q; std::string rec; qint64 at = 0; } last_auto_; bool auto_logging_ = false;
     void updateRepeat(const fireside::logbook::Qso& q);
+    void patchWavelog(const fireside::logbook::Qso& u, const QJsonObject& body, const QString& what, const QString& line);
     void showLastRows(const QList<QStringList>& rows, const QString& source);
     QTimer* recent_timer_ = nullptr; bool wavelog_recent_ok_ = false;
     void pumpWorked();

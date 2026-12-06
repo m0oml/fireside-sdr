@@ -372,7 +372,7 @@ void LogPanel::lookupNow() {
             t += QString("<br>Last worked %1 on <b>%2</b>%3").arg(when(l.value("qso_date").toString()), bm.trimmed().toHtmlEscaped(), parts->total > 1 ? QString(" · %1 QSOs in all").arg(parts->total) : QString());
         } else if (d.value("call_worked").toBool()) t += "<br><span style='color:#8b93a7'>Last worked: (history not available)</span>";
         if (name_->text().isEmpty() && !name.isEmpty()) name_->setText(name);                                              // the lookup fills the blanks, never overwrites what was typed
-        if (grid_->text().isEmpty() && !grid.isEmpty()) grid_->setText(grid);
+        if (grid_->text().isEmpty() && !heard.isEmpty()) grid_->setText(heard);   // only a grid they SENT on the air is logged: the callbook's is their licence address (2026-12-05: 6 QRZ grid mismatches); shown above, never logged
         worked_->setText(t); if (form_open_) form_info_->setText(t);
     };
     rerender_ = render; qrz_->want(call, true);                                                                            // QRZ.com in parallel (cached: at once)
@@ -450,7 +450,7 @@ void LogPanel::logNow() {
 
 void LogPanel::updateRepeat(const Qso& q0) {             // the sequencer completed the same QSO again within kRepeatS: one entry, updated
     Qso u = q0; u.time_on_utc = last_auto_.q.time_on_utc; u.time_off_utc = QDateTime::currentSecsSinceEpoch();
-    if (u.grid.empty()) u.grid = last_auto_.q.grid; if (u.name.empty()) u.name = last_auto_.q.name;
+    if (u.grid.empty()) u.grid = last_auto_.q.grid; if (u.name.empty()) u.name = last_auto_.q.name; if (u.notes.empty()) u.notes = last_auto_.q.notes;
     std::string rec; try { rec = adif_record(u); } catch (const std::exception& e) { setStatus(QString("Not updated: ") + e.what()); return; }
     const std::string old = last_auto_.rec;
     bool local = false, unsent = false;
@@ -464,9 +464,16 @@ void LogPanel::updateRepeat(const Qso& q0) {             // the sequencer comple
     const QString line = QString("%1  %2  %3 kHz  %4   [updated]").arg(QDateTime::currentDateTimeUtc().toString("yyyy-MM-dd HH:mm:ss"), call).arg(u.freq_hz / 1e3, 0, 'f', 3).arg(QString::fromStdString(u.mode));
     last_logged_ = call; last_logged_at_ = QDateTime::currentDateTimeUtc(); auto_call_.clear(); clearForm();
     if (!configured() || unsent) { recent_->appendPlainText(line); setStatus(what + (unsent ? " (still waiting in unsent)" : "")); return; }
-    // Wavelog: the newest QSO with this call is looked up, checked (same call, started within 30 min of ours) and changed with PATCH /qso/{id}
+    QJsonObject body; body["rst_sent"] = QString::fromStdString(u.rst_sent); body["rst_rcvd"] = QString::fromStdString(u.rst_rcvd); if (!u.grid.empty()) body["gridsquare"] = QString::fromStdString(u.grid);
+    const QDateTime on = QDateTime::fromSecsSinceEpoch(u.time_on_utc, Qt::UTC), off = QDateTime::fromSecsSinceEpoch(u.time_off_utc, Qt::UTC);
+    body["qso_date"] = on.toString("yyyy-MM-dd"); body["time_on"] = on.toString("HH:mm:ss"); body["time_off"] = off.toString("HH:mm:ss");
+    if (!u.notes.empty()) body["notes"] = QString::fromStdString(u.notes);
+    patchWavelog(u, body, what, line);
+}
+// Wavelog: the newest QSO with this call is looked up, checked (same call, started within 30 min of ours) and changed with PATCH /qso/{id}
+void LogPanel::patchWavelog(const fireside::logbook::Qso& u, const QJsonObject& body, const QString& what, const QString& line) {
     auto* g = get(QString::fromStdString(wavelog_history_path(u.call)));
-    connect(g, &QNetworkReply::finished, this, [this, g, u, what, line] {
+    connect(g, &QNetworkReply::finished, this, [this, g, u, body, what, line] {
         g->deleteLater();
         auto fail = [this, line, what](const QString& why) { recent_->appendPlainText(line + "   [Wavelog NOT updated]"); setStatus(what + ", but Wavelog was not: " + why + ". Correct it there by hand."); };
         if (g->error() != QNetworkReply::NoError) { fail(failure(g)); return; }
@@ -475,18 +482,32 @@ void LogPanel::updateRepeat(const Qso& q0) {             // the sequencer comple
         const QDateTime when = QDateTime::fromString(e.value("qso_date").toString(), "yyyy-MM-dd HH:mm:ss"); QDateTime w2 = when; w2.setTimeZone(QTimeZone::UTC);
         const qint64 id = e.value("id").toVariant().toLongLong();
         if (id <= 0 || e.value("call").toString().toUpper() != QString::fromStdString(u.call).toUpper() || !when.isValid() || std::llabs(w2.toSecsSinceEpoch() - u.time_on_utc) > 30 * 60) { fail("its newest entry for this call is not this QSO"); return; }
-        QJsonObject b; b["rst_sent"] = QString::fromStdString(u.rst_sent); b["rst_rcvd"] = QString::fromStdString(u.rst_rcvd); if (!u.grid.empty()) b["gridsquare"] = QString::fromStdString(u.grid);
-        const QDateTime on = QDateTime::fromSecsSinceEpoch(u.time_on_utc, Qt::UTC), off = QDateTime::fromSecsSinceEpoch(u.time_off_utc, Qt::UTC);
-        b["qso_date"] = on.toString("yyyy-MM-dd"); b["time_on"] = on.toString("HH:mm:ss"); b["time_off"] = off.toString("HH:mm:ss");
         QNetworkRequest r(QUrl(QString::fromStdString(wavelog_normalise_base_url(url_->text().toStdString())) + QString(kWavelogQsoPath) + "/" + QString::number(id)));
         r.setRawHeader("Authorization", "Bearer " + token_->text().trimmed().toUtf8()); r.setRawHeader("Accept", "application/json"); r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json"); r.setTransferTimeout(10000);
-        auto* p = net_->sendCustomRequest(r, "PATCH", QJsonDocument(b).toJson(QJsonDocument::Compact));
+        auto* p = net_->sendCustomRequest(r, "PATCH", QJsonDocument(body).toJson(QJsonDocument::Compact));
         connect(p, &QNetworkReply::finished, this, [this, p, line, what, fail] {
             p->deleteLater();
             if (p->error() != QNetworkReply::NoError) { fail(failure(p)); return; }
-            recent_->appendPlainText(line); setStatus(what + " (Wavelog too)."); refreshFromWavelog();
+            if (!line.isEmpty()) recent_->appendPlainText(line);
+            setStatus(what + " (Wavelog too)."); refreshFromWavelog();
         });
     });
+}
+// the QSO's messages both ways, written into its notes once the sequence has ended (it was logged at the first RR73; more may follow)
+void LogPanel::addQsoNotes(const QString& call, const QString& notes) {
+    if (notes.isEmpty() || last_auto_.at <= 0 || QString::fromStdString(last_auto_.q.call).toUpper() != call.toUpper()) return;
+    if (QDateTime::currentSecsSinceEpoch() - last_auto_.at > 30 * 60) return;                                  // not the QSO just logged
+    Qso u = last_auto_.q; u.notes = notes.toStdString();
+    if (u.notes == last_auto_.q.notes) return;
+    std::string rec; try { rec = adif_record(u); } catch (...) { return; }
+    const std::string old = last_auto_.rec;
+    bool unsent = false;
+    try { replace_adif_record((dir_ + "/log.adi").toStdString(), old, u); } catch (...) {}
+    try { unsent = replace_adif_record((dir_ + "/unsent.adi").toStdString(), old, u); } catch (...) {}       // not in Wavelog yet: the record with notes goes later
+    last_auto_.q = u; last_auto_.rec = rec;
+    const QString what = QString("%1: the QSO's messages are in the log's notes").arg(call.toUpper());
+    if (!configured() || unsent) { setStatus(what + (unsent ? " (waiting in unsent for Wavelog)" : "") + "."); return; }
+    patchWavelog(u, QJsonObject{{"notes", notes}}, what, QString());
 }
 void LogPanel::sendUnsent() {
     QFile f(dir_ + "/unsent.adi"); if (!configured() || !f.open(QIODevice::ReadOnly)) return;
@@ -640,7 +661,7 @@ void LogPanel::logAuto(const QString& call, const QString& grid, const QString& 
     const bool same = call_->text().trimmed().toUpper() == call.toUpper();
     const QString name = same ? name_->text() : QString(), comment = same ? comment_->text() : QString();
     if (form_open_) closeForm();
-    clearForm(); call_->setText(call.toUpper()); grid_->setText(grid); rst_sent_->setText(sent); rst_rcvd_->setText(rcvd);
+    clearForm(); call_->setText(call.toUpper()); grid_->setText(!grid.isEmpty() ? grid : rx_->heardGrid(call)); rst_sent_->setText(sent); rst_rcvd_->setText(rcvd);   // no grid in the exchange: the one they sent on the air lately (2 h), else none
     if (!name.isEmpty()) name_->setText(name); else if (const auto* qi = qrz_->cached(call); qi && !qi->not_found) name_->setText(QString::fromStdString(qi->first_name));
     comment_->setText(comment);
     const qint64 now = QDateTime::currentSecsSinceEpoch(); auto_time_on_ = time_on > 0 && time_on <= now && now - time_on < 3600 ? time_on : 0;   // the QSO's start (sane values only)

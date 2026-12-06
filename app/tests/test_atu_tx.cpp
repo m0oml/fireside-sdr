@@ -206,6 +206,16 @@ TEST(pa_meter_hits_the_calibration_points_and_reads_swr) {
     CHECK_NEAR(*txm::read(c, 5, 966, 966).swr, 25.0, 1e-9);                                           // reflected >= forward: shown as 25
     txm::PaCal bad; CHECK_EQ(txm::watts(bad, 5, 900), 0.0); CHECK(!txm::read(bad, 5, 900, 100).swr);  // no calibration: no meter
 }
+TEST(pa_meter_leak_correction_takes_the_dummy_load_reading_off_for_display_only) {   // HPA100 bridge phase error (2026-12-05)
+    CHECK_NEAR(txm::swr_less_leak(1.43, 1.43), 1.0, 1e-9);                       // the dummy load itself: shown as a perfect match
+    CHECK_NEAR(txm::swr_less_leak(1.20, 1.43), 1.0, 1e-9);                       // below the leak: never below 1
+    CHECK_NEAR(txm::swr_less_leak(3.0, 1.5), (1 + 0.3) / (1 - 0.3), 1e-9);       // gamma 0.5 - 0.2 = 0.3
+    CHECK_NEAR(txm::swr_less_leak(2.0, 0.0), 2.0, 1e-12); CHECK_NEAR(txm::swr_less_leak(2.0, 1.0), 2.0, 1e-12);   // no load reading: unchanged
+    txm::Reading r; r.fwd_w = 50; r.rev_w = 50 * 0.25; r.swr = 3.0;                // gamma 0.5
+    const auto o = txm::less_leak(r, 1.5);
+    CHECK_NEAR(o.fwd_w, 50, 1e-12); CHECK_NEAR(o.rev_w, 50 * 0.09, 1e-9); CHECK(o.swr); CHECK_NEAR(*o.swr, 1.3 / 0.7, 1e-9);
+    txm::Reading none; none.fwd_w = 0.5; CHECK(!txm::less_leak(none, 1.5).swr);   // too little power: still no SWR
+}
 TEST(pa_meter_correction_scales_forward_and_reflected_alike) {   // after the bridge re-null (C45, 2026-11-29): meter-scale.txt
     txm::PaCal c = cal20(); const auto base = txm::read(c, 5, 966, 238);
     c.scale[5].scale = 1.32; const auto r = txm::read(c, 5, 966, 238);
@@ -1349,6 +1359,17 @@ TEST(tx_control_bridge_null_burst_keys_one_short_carrier_and_reports_the_reflect
     r.sim.rev_frac = 0.6; auto t = r.tx->bridge_burst(28.1, 20, 2, 3.0, o);                            // a bad load: the gate trips, nothing more is sent
     CHECK(!t.ok); CHECK(!r.sim.keyed); CHECK(t.stop.find("reflected") != std::string::npos || t.stop.find("SWR") != std::string::npos);
     CHECK_NEAR(txc::rev_millivolts(4096), 2500.0, 1e-9); CHECK_NEAR(txc::rev_millivolts(16.384), 10.0, 1e-9);
+}
+TEST(tx_control_bridge_null_hold_allows_20_s_at_50_w_only_when_asked_and_reports_the_raw_count) {   // firesidekey bridge-null --hold (2026-12-04)
+    if (backup_image().empty()) return;
+    TxRig r; r.tx->arm(backup_image(), backup_image()); txc::Options o; o.tx_ant = 1; r.sim.k = 11150; r.sim.band = 9; r.tx->set_k(9, 11150);
+    CHECK(r.tx->bridge_burst(28.1, 50, 20, 3.0, o).why_not.find("1..4") != std::string::npos);                  // without the hold: still 4 s at 50 W
+    CHECK(r.tx->bridge_burst(28.1, 50, 21, 3.0, o, {}, false, true).why_not.find("1..20") != std::string::npos); // the hold: 20 s at most
+    CHECK(r.tx->bridge_burst(28.1, 51, 10, 3.0, o, {}, false, true).why_not.find("1..50") != std::string::npos); // and never over 50 W
+    CHECK(!r.sim.keyed);
+    double max_adc = 0; int calls = 0;
+    auto b = r.tx->bridge_burst(28.1, 20, 2, 3.0, o, [&](const txc::Progress& g) { ++calls; max_adc = std::max(max_adc, g.adc_rev); }, false, true);
+    CHECK(b.ok); CHECK(!r.sim.keyed); CHECK(calls > 5); CHECK(max_adc > 0);
 }
 TEST(am_over_writes_powersdrs_am_setup_keeps_the_carrier_and_stays_within_25_w) {   // AM transmit (2026-11-28)
     if (backup_image().empty()) return;

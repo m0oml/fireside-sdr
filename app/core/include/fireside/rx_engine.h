@@ -60,6 +60,11 @@ public:
     double bin_hz(size_t k) const;                        // offset of spectrum bin k from the dial
 private:
     mutable std::mutex m_, d_;                            // m_: source+chain (worker/configure), d_: queues+status
+    // The decoder runs on its own thread when the engine is threaded (2026-12-06: the FT8 decoder's waits for the previous slot's decode and its
+    // quick decodes ran on the reader thread / under m_, stalling it for seconds at slot boundaries: millions of stream overflows). dm_: dec_;
+    // qm_: the audio queue the worker fills (bounded); manual mode (threaded=false) still decodes inline, for deterministic tests.
+    std::mutex dm_, qm_; std::condition_variable qcv_; std::vector<float> dq_; std::thread pump_; std::atomic<bool> pump_on_{false}, pump_quit_{false};
+    void pump_loop(); void drain_locked();                // drain_locked requires dm_
     std::unique_ptr<IqSource> src_; std::unique_ptr<dsp::ReceiveChain> chain_; RxOptions opt_; bool have_opt_ = false;
     IqTap iq_tap_; AudioTap audio_tap_; std::thread th_; std::atomic<bool> running_{false}, quit_{false}; std::atomic<uint64_t> epoch_{0};
     std::deque<std::vector<float>> frames_; std::deque<float> audio_; std::string text_; std::unique_ptr<decode::TextDecoder> dec_; RxStatus st_;

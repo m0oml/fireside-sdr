@@ -21,6 +21,8 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QDir>
+#include <QStandardPaths>
+#include <QCoreApplication>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -79,6 +81,8 @@ QButtonGroup* group(QObject* parent, bool exclusive) { auto* g = new QButtonGrou
 QFrame* ReceiverPanel::card(const QString& title, QLayout* body) { return theme::makeCard(title, body); }
 
 ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) : QWidget(parent), threaded_(threaded), audioOut_(new AudioOut(enableAudio, this)) {
+    all_dir_ = qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS") ? QDir::tempPath() + QString("/fireside-test-%1/decodes").arg(QCoreApplication::applicationPid())   // tests: never the user's files
+                                                                 : QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/fireside/decodes";
     setObjectName("root"); band_mem_.resize(std::size(kBands)); fireside::dsp::enable_spectral_nr();
     auto* root = new QVBoxLayout(this); root->setContentsMargins(12, 12, 12, 8); root->setSpacing(12);
 
@@ -513,7 +517,7 @@ bool ReceiverPanel::loadLiveDirect(unsigned rate) {
     if (!wait_retry_) wait_rate_ = 0;                                            // chosen by hand: no longer waiting for the stream
     try {
         forgetLiveDevice();                                                          // the radio-jacks output needs snd-dice, which would take the stream back: PC audio only here
-        std::unique_ptr<IPcm> pcm; FwIsoOptions o; o.duplex = !qEnvironmentVariableIsSet("FIRESIDE_NO_DUPLEX"); o.out_ring_seconds = 0.04;   // duplex: transmit on our own stream, receive never pauses
+        std::unique_ptr<IPcm> pcm; FwIsoOptions o; o.duplex = !qEnvironmentVariableIsSet("FIRESIDE_NO_DUPLEX"); o.out_ring_seconds = 0.04; o.ring_seconds = 8.0;   /* 8 s of slack for the reader (was 1 s: a stall of more than 1 s lost audio) */   // duplex: transmit on our own stream, receive never pauses
         auto open = [this](unsigned r, const FwIsoOptions& op) { return direct_opener_ ? direct_opener_(r, op) : open_fw_iso_pcm(r, op); };
         // A rate change on a running stream: our own stream holds the radio, so it is closed first, and the radio gets up to a second to let go
         // (2026-11-28: opening the new rate over the old one failed with "the radio is already streaming").
@@ -1131,6 +1135,20 @@ void ReceiverPanel::addDecodedText(const QString& t0) {
     }
     for (const QTextBlock& blk : blocks) {
         const QString ln = blk.text(); const auto m = fireside::logbook::parse_ftx_message(fireside::logbook::ftx_line_text(ln.toStdString()));
+        {   // the day file of every decode, and the QSO notes: messages to me
+            const std::string txt = QString::fromStdString(fireside::logbook::ftx_line_text(ln.toStdString())).trimmed().toStdString();
+            const QStringList fw = ln.split(' ', Qt::SkipEmptyParts);
+            if (!txt.empty() && fw.size() > 3) {
+                const qint64 slot = fireside::alltext::slot_from_label(fw[0].toStdString(), QDateTime::currentSecsSinceEpoch());
+                const int hz = int(std::lround(fw[3].toDouble()));
+                writeAll(slot, fireside::alltext::rx_line(slot, dialHz(), decoderIndex() == 5 ? "FT4" : "FT8", fw[1].toInt(), fw[2].toDouble(), hz, txt));
+                if (m.ok && !m.from.empty() && !is_me(m.from, me)) {
+                    const QString fb = QString::fromStdString(fireside::qrz::base_call(m.from));
+                    if (!m.cq && is_me(m.to, me)) noteQsoLine(fb, {slot, hz, txt});
+                    else if (m.cq) { if (last_cq_.size() > 2000) last_cq_.clear(); last_cq_[fb] = {slot, hz, txt}; }
+                }
+            }
+        }
         if (!m.ok || m.from.empty()) continue;
         { const QStringList fw = ln.split(' ', Qt::SkipEmptyParts); bool okf = false; const double hz = fw.size() > 3 ? fw[3].toDouble(&okf) : 0;
           if (okf && hz > 0 && !is_me(m.from, me)) heard_ftx_.append({QDateTime::currentMSecsSinceEpoch(), hz, ln.left(6)});
@@ -1380,6 +1398,11 @@ void ReceiverPanel::setQsoPartner(const QString& call) {
     const QString b = QString::fromStdString(fireside::qrz::base_call(call.toStdString()));
     if (b == qso_partner_) return;
     qso_partner_ = b; removeCaller(b);
+    if (!b.isEmpty()) {                                                          // the notes: this QSO's lines only (an earlier QSO with them is dropped), from their CQ if we answered it
+        const qint64 nowS = QDateTime::currentSecsSinceEpoch(); auto& v = qso_lines_[b];
+        v.erase(std::remove_if(v.begin(), v.end(), [nowS](const fireside::qsonotes::Line& l) { return nowS - l.utc_s > 180; }), v.end());
+        if (v.empty() && last_cq_.contains(b) && nowS - last_cq_.value(b).utc_s <= 120) v.push_back(last_cq_.value(b));
+    }
     if (!b.isEmpty() && !focus_.contains(b) && heard_hz_.contains(b)) focus_[b] = {heard_hz_.value(b), QDateTime::currentMSecsSinceEpoch()};   // we call them (their CQ): their first answer is looked for hard at their frequency too (A41HA at -21, 2026-12-03)
     pushFocus();                                                                 // replying to a caller answers them; the partner's frequency goes first
     if (!b.isEmpty() && qso_text_) { qso_text_->moveCursor(QTextCursor::End); QTextCursor c = qso_text_->textCursor(); if (!qso_text_->document()->isEmpty()) c.insertBlock();
@@ -1462,6 +1485,28 @@ QPair<QString, QString> ReceiverPanel::nextCaller(const QSet<QString>& skip) con
 void ReceiverPanel::addQsoTx(const QString& utc, int hz, const QString& msg) {
     { QString to = msg.section(' ', 0, 0).trimmed(); to.remove('<').remove('>'); removeCaller(QString::fromStdString(fireside::qrz::base_call(to.toStdString()))); }   // our over to them answers them
     addQsoLine(QString("%1  TX      %2 ~  %3").arg(utc).arg(hz, 4).arg(msg), 2);
+    const qint64 slot = fireside::alltext::slot_from_label(utc.toStdString(), QDateTime::currentSecsSinceEpoch());
+    const QString mode = msg.startsWith("WSPR ") ? QString("WSPR") : decoderIndex() == 5 ? QString("FT4") : QString("FT8");
+    writeAll(slot, fireside::alltext::tx_line(slot, dialHz(), mode.toStdString(), hz, (mode == "WSPR" ? msg.mid(5) : msg).toStdString()));
+    if (mode != "WSPR") { QString to = msg.section(' ', 0, 0).trimmed(); to.remove('<').remove('>');
+        if (!to.isEmpty() && to != "CQ") noteQsoLine(QString::fromStdString(fireside::qrz::base_call(to.toStdString())), {slot, hz, msg.toStdString()}); }
+}
+void ReceiverPanel::noteQsoLine(const QString& call, const fireside::qsonotes::Line& l) {
+    if (call.isEmpty()) return;
+    if (qso_lines_.size() > 300) { const auto keep = qso_lines_.value(qso_partner_); qso_lines_.clear(); if (!qso_partner_.isEmpty()) qso_lines_[qso_partner_] = keep; }
+    auto& v = qso_lines_[call]; v.push_back(l); if (v.size() > 200) v.erase(v.begin(), v.begin() + long(v.size() - 200));
+}
+QString ReceiverPanel::qsoNotes(const QString& callIn) const {
+    const QString call = QString::fromStdString(fireside::qrz::base_call(callIn.toStdString()));
+    auto v = qso_lines_.value(call); if (v.empty()) return QString();
+    std::stable_sort(v.begin(), v.end(), [](const fireside::qsonotes::Line& a, const fireside::qsonotes::Line& b) { return a.utc_s < b.utc_s; });
+    return QString::fromStdString(fireside::qsonotes::notes(v));
+}
+void ReceiverPanel::writeAll(qint64 slot, const std::string& line) {             // ~/.local/share/fireside/decodes/YYYY-MM-DD.txt: 14 days, 100 MB at most
+    if (!source_live_ || all_dir_.isEmpty()) return;                              // a recording played back is not what was on the air
+    const QString day = QString::fromStdString(fireside::alltext::file_name(slot));
+    if (day != all_day_) { QDir().mkpath(all_dir_); fireside::alltext::prune(all_dir_.toStdString(), QDateTime::currentSecsSinceEpoch(), 14, 100ull << 20); all_day_ = day; }
+    QFile f(all_dir_ + "/" + day); if (f.open(QIODevice::Append | QIODevice::Text)) { f.write(QByteArray::fromStdString(line)); f.write("\n"); }
 }
 QString ReceiverPanel::qsoPaneText() const { return qso_text_ ? qso_text_->toPlainText() : QString(); }
 bool ReceiverPanel::selectFt(bool ft4) {

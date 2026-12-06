@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <functional>
 #include <sstream>
 #include <vector>
 
@@ -21,16 +22,16 @@ struct Quit {};                                                                /
 
 class Ask {
 public:
-    explicit Ask(Io& io) : io_(io) {}
+    Ask(Io& io, std::function<bool()> stop) : io_(io), stop_(std::move(stop)) {}
     std::string line(const std::string& prompt) {
-        const std::string a = trim(io_.ask(prompt));
+        const std::string a = trim(io_.ask(prompt)); if (stop_ && stop_()) throw Quit{};   // Ctrl-C at a question stops, as it does while transmitting
         if (a.empty() && eof_guard_++ > 20) throw Quit{};                     // a script that ran out: never loop for ever
         if (lower(a) == "q" || lower(a) == "quit") throw Quit{};
         return a;
     }
     bool yes(const std::string& prompt) {                                       // YES in capitals only: a lower-case yes asks again (deliberate, user 2026-11-29)
         for (int i = 0; i < 3; ++i) {
-            const std::string a = trim(io_.ask(prompt + " Type YES to go on: ")); if (lower(a) == "q") throw Quit{};
+            const std::string a = trim(io_.ask(prompt + " Type YES to go on: ")); if ((stop_ && stop_()) || lower(a) == "q") throw Quit{};
             if (a == "YES") return true;
             if (lower(a) != "yes") return false;
             io_.say("  YES in capitals, please (or anything else for no).");
@@ -42,12 +43,12 @@ public:
             const std::string a = line(prompt);
             if (a.empty() && dflt > 0) return dflt;
             double v = 0; if (number(a, v) && v >= lo && v <= hi) return v;
-            io_.say("  Please give a number from " + f(lo, 0) + " to " + f(hi, 0) + ".");
+            io_.say("  Please give a number from " + f(lo, lo < 1 && lo > 0 ? 3 : 0) + " to " + f(hi, 0) + ".");
         }
         throw Quit{};
     }
 private:
-    Io& io_; int eof_guard_ = 0;
+    Io& io_; std::function<bool()> stop_; int eof_guard_ = 0;
 };
 
 enum Step { kFull = 1, kDrive, kSmeter, kMeterRef, kVoltmeter };
@@ -73,7 +74,7 @@ bool fit_meter(double raw_lo, double real_lo, double raw_hi, double real_hi, txm
 double test_mhz(int band) { return band >= 0 && band < txm::kBands ? kMhz[band] : 0.0; }
 
 Outcome run(Io& io, Radio& radio, const Calibration& current, const std::string& now_utc) {
-    Outcome out; out.cal = current; Ask ask(io);
+    Outcome out; out.cal = current; Ask ask(io, [&radio] { return radio.stop_requested(); });
     Calibration& work = out.cal;
     try {
         io.say("Fireside calibration. Everything that transmits goes into a DUMMY LOAD; nothing is written until you say so at the end. q quits at any question.");
@@ -198,15 +199,32 @@ Outcome run(Io& io, Radio& radio, const Calibration& current, const std::string&
                     io.say(bn + ": meter reads " + f(c.raw_fwd_w, 1) + " W for 20 W by drive level: x" + f(sc, 3) + ".");
                 } else if (step == kVoltmeter) {
                     double raw[2] = {0, 0}, real[2] = {0, 0}; bool fail = false;
-                    for (size_t i = 0; i < 2; ++i) {
-                        if (radio.stop_requested()) throw Quit{};
-                        radio.use_band(b, B);
-                        io.say(bn + ": " + f(powers[i], 0) + " W carrier for 15 s. Read the voltmeter near the end.");
-                        const auto c = radio.carrier(b, mhz, powers[i], 15.0, true);
-                        if (c.unkey_failed) { out.unkey_failed = true; io.say("!!! THE UNKEY DID NOT GET THROUGH: THE RADIO MAY STILL BE TRANSMITTING. POWER IT OFF NOW."); throw Quit{}; }
-                        if (!c.ok) { io.say(bn + ": carrier stopped (" + c.why + "): meter not changed."); fail = true; break; }
-                        const double v = ask.num("Voltmeter reading in volts: ", 0.001, 1000, 0);
-                        raw[i] = c.raw_fwd_w; real[i] = v * v / term_ohm * std::pow(10.0, att_db / 10.0);
+                    for (size_t i = 0; i < 2 && !fail; ++i) {
+                        // One reading per carrier. r runs the carrier again (the meter missed it), s leaves this band out (2026-12-04: a 0 V
+                        // reading on 80 m had no way out but Ctrl-C, which the question ignored).
+                        double v = 0;
+                        for (int run = 0; v <= 0 && !fail; ++run) {
+                            if (run >= 4) { io.say(bn + ": no reading after 4 carriers: meter not changed."); fail = true; break; }
+                            if (radio.stop_requested()) throw Quit{};
+                            radio.use_band(b, B);
+                            io.say(bn + ": " + f(powers[i], 0) + " W carrier for 15 s. Read the voltmeter near the end.");
+                            const auto c = radio.carrier(b, mhz, powers[i], 15.0, true);
+                            if (c.unkey_failed) { out.unkey_failed = true; io.say("!!! THE UNKEY DID NOT GET THROUGH: THE RADIO MAY STILL BE TRANSMITTING. POWER IT OFF NOW."); throw Quit{}; }
+                            if (!c.ok) { io.say(bn + ": carrier stopped (" + c.why + "): meter not changed."); fail = true; break; }
+                            raw[i] = c.raw_fwd_w;
+                            for (int tries = 0; ; ++tries) {
+                                if (tries >= 6) throw Quit{};
+                                const std::string a = lower(ask.line("Voltmeter reading in volts (r = run this carrier again, s = skip this band): "));
+                                if (a == "r") break;
+                                if (a == "s") { io.say(bn + ": left out: meter not changed."); fail = true; break; }
+                                double x = 0;
+                                if (number(a, x) && x > 0 && x <= 1000) { v = x; break; }
+                                if (number(a, x) && x == 0) io.say("  0 V: the voltmeter saw nothing. Check its range and leads, then r to run the carrier again, or s to skip this band.");
+                                else io.say("  A reading in volts above 0 (up to 1000), r or s, please.");
+                            }
+                        }
+                        if (fail) break;
+                        real[i] = v * v / term_ohm * std::pow(10.0, att_db / 10.0);
                         io.say(bn + ": real " + f(real[i], 2) + " W, our meter (uncorrected) " + f(raw[i], 2) + " W.");
                     }
                     if (fail) continue;

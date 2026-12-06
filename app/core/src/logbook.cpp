@@ -88,6 +88,7 @@ std::string adif_record(const Qso& q) {
     r += adif_field("RST_SENT", q.rst_sent) + adif_field("RST_RCVD", q.rst_rcvd) + adif_field("NAME", q.name) + adif_field("GRIDSQUARE", upper(q.grid)) + adif_field("COMMENT", q.comment);
     r += adif_field("STATION_CALLSIGN", upper(q.station_callsign)) + adif_field("MY_GRIDSQUARE", upper(q.my_grid)) + adif_field("OPERATOR", upper(q.operator_call));
     if (q.tx_pwr_w > 0) { char pw[16]; std::snprintf(pw, sizeof pw, q.tx_pwr_w < 10 ? "%.1f" : "%.0f", q.tx_pwr_w); r += adif_field("TX_PWR", pw); }
+    r += adif_field("NOTES", q.notes);
     return r + "<EOR>";
 }
 

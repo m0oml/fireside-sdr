@@ -122,7 +122,7 @@ signals:
     void logQso(const QString& call, const QString& grid, const QString& rstSent, const QString& rstRcvd, qint64 timeOnUtc);   // a QSO the sequencer completed; timeOnUtc 0 = now
     void qsoEnded(const QString& call, bool done);      // the sequence with call ended: done (completed, logged) or gave up
 private slots:
-    void onArm(bool on); void onTune(); void onRestore(); void onTestTone(); void onSend(); void tick();
+    void onArm(bool on); void onTune(); void onRestore(); void ensureAtu(); bool atuDue(int& band, int& ant) const; void onTestTone(); void onSend(); void tick();
     void onRadioRunning(bool on); void onDial(double hz);
 private:
     RadioPanel* radio_; ReceiverPanel* rx_; bool simulated_; fireside::sim::RadioModel* sim_radio_ = nullptr;
@@ -131,7 +131,7 @@ private:
     QComboBox *ft_mode_, *ft_par_; QLineEdit* ft_msg_; QSpinBox* ft_hz_; QCheckBox* ft_clear_ = nullptr; void pickClearCqHz(); QDoubleSpinBox* ft_w_; QPushButton* send_; QCheckBox* ft_repeat_; QTimer* ft_timer_;
     std::shared_ptr<fireside::txc::TxControl::FtPrepared> ft_pending_; void startSend(); void queueSend();
     std::shared_ptr<fireside::txc::TxControl> tx_; std::thread worker_; std::atomic<bool> worker_running_{false}; int auto_confirm_ = -1; bool backup_offer_tests_ = false; std::atomic<bool> eeprom_verified_{false};
-    std::mutex m_; fireside::txc::Progress last_; bool have_last_ = false; int last_band_ = -1; unsigned paused_rate_ = 0; bool paused_live_ = false; std::atomic<bool> unkey_failed_{false}; std::atomic<bool> job_tripped_{false};   // set by the core's trip hook (worker thread) during the running job
+    std::mutex m_; fireside::txc::Progress last_; bool have_last_ = false; int last_band_ = -1; int atu_band_ = -1, atu_ant_ = 0; bool atu_job_ = false; /* the band / antenna the ATU relays were last set for (restore, tune, arming); atu_job_: the next run() sets the relays itself */ std::array<double, fireside::txm::kBands> leak_swr_{}; /* per band: SWR on the dummy load (calibration), taken off the DISPLAY only (GUI thread) */ unsigned paused_rate_ = 0; bool paused_live_ = false; std::atomic<bool> unkey_failed_{false}; std::atomic<bool> job_tripped_{false};   // set by the core's trip hook (worker thread) during the running job
     bool ask(const QString& title, const QString& text);
     std::atomic<double> last_tx_w_{0}, unkeyed_utc_{0}, job_end_utc_{0}; std::atomic<qint64> last_tx_t_{0};
     std::function<int(double)> tx_ant_; int txAnt() const; int last_ant_ = 1;

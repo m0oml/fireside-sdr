@@ -14,6 +14,7 @@ struct Qso {
     int64_t time_off_utc = 0;            // 0 = same as time_on
     std::string rst_sent, rst_rcvd, name, grid, comment, station_callsign, my_grid, operator_call;
     double tx_pwr_w = 0;                 // our transmit power in W (ADIF TX_PWR); 0 = not known (left out)
+    std::string notes;                   // ADIF NOTES (private, multi-line): the QSO's messages both ways (qso_notes.h); empty = left out
 };
 struct AdifMode { std::string mode, submode; };
 

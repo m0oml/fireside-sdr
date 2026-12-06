@@ -11,7 +11,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cerrno>
 #include <csignal>
+#include <poll.h>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -92,8 +94,12 @@ struct StdIo : cal::Io {
     void say(const std::string& l) override { ::say(l); }
     std::string ask(const std::string& prompt) override {
         std::printf("%s", prompt.c_str()); std::fflush(stdout);
-        std::string line; if (!std::getline(std::cin, line)) { std::printf("\n"); return ""; }
-        return line;
+        for (;;) {                                                              // polled, so Ctrl-C at a question stops at once (no Enter needed)
+            if (g_stop.load()) { std::printf("\n"); return ""; }
+            pollfd p{0, POLLIN, 0}; const int r = ::poll(&p, 1, 100);
+            if (r > 0) { std::string line; if (!std::getline(std::cin, line)) { std::printf("\n"); return ""; } return line; }
+            if (r < 0 && errno != EINTR) { std::printf("\n"); return ""; }
+        }
     }
 };
 

@@ -25,6 +25,12 @@ const std::unordered_map<std::string, const DxccEntry*>& index() {
 }  // namespace
 
 const DxccEntry* dxcc_lookup(const std::string& call) {
+    // Guantanamo Bay is KG4 + a TWO-letter suffix only (KG4AB); KG4 + one or three letters is an ordinary US call (KG4R, KG4ABC). cty.dat maps all
+    // of KG4 to Guantanamo and lists only some US ones by name, so the rule itself is applied here (2026-12-05: KG4R in EL86 showed as a new DXCC).
+    if (call.size() == 4 || call.size() == 6) {
+        bool us = call.compare(0, 3, "KG4") == 0; for (size_t i = 3; us && i < call.size(); ++i) us = std::isalpha(static_cast<unsigned char>(call[i]));
+        if (us) { const auto it = index().find("K"); if (it != index().end()) return it->second; }
+    }
     for (size_t n = std::min<size_t>(call.size(), 7); n >= 1; --n) { const auto it = index().find(call.substr(0, n)); if (it != index().end()) return it->second; }
     return nullptr;
 }

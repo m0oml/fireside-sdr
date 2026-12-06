@@ -29,7 +29,7 @@ using PcmFactory = std::function<std::unique_ptr<IPcmOut>(double rate)>;
 inline constexpr double kFwdCeilingW = 1.1 * txs::kMaxWatts, kHardFwdCeilingW = 1.3 * txs::kMaxWatts;
 double fwd_limit_w(double power_w);
 double hard_fwd_limit_w(double power_w);
-struct Progress { double t = 0, drive = 0; txm::Reading rd; };
+struct Progress { double t = 0, drive = 0; txm::Reading rd; double adc_rev = 0; };   // adc_rev: the raw reflected count (bridge bursts only)
 using ProgressFn = std::function<void(const Progress&)>;
 // mirror_q: the radio needs the TX I/Q mirrored, as for receive (verified on the air 2026-11-19: with it the test tone was at dial + 1 kHz on a WebSDR,
 // without it nothing on USB).
@@ -68,6 +68,7 @@ struct BridgeBurst {
 };
 inline constexpr double kBridgeMaxW = 50.0;            // the factory's null power; this command only (user OK 2026-11-28; every other test carrier stays at 30 W)
 inline constexpr double kBridgeMaxS = 4.0;
+inline constexpr double kNullHoldMaxS = 20.0;          // bridge-null --hold (user OK 2026-12-04): one steady carrier up to 20 s at up to 50 W into a load, C45 turned while keyed as the factory procedure does
 inline constexpr double kTrimWarn = 0.15;          // an over that needs more than this power correction is reported (antenna or calibration)
 inline constexpr double kHoldMaxW = 30.0, kHoldMaxS = 15.0;   // a longer steady carrier (meter checks against an external voltmeter, user 2026-11-29): 30 W at most, 15 s
 inline double rev_millivolts(double adc) { return adc / 4096.0 * 2500.0; }   // PowerSDR ReadRefPowerVolts: count / 4096 * 2.5 V
@@ -244,7 +245,7 @@ public:
     // One bridge-null burst: a steady carrier of `power_w` (1..kBridgeMaxW) for `seconds` (1..kBridgeMaxS) on `mhz` into a load on o.tx_ant, from the band's
     // MEASURED drive (refused without one). The gate: forward <= 1.2 x power (1.4 x at once), reflected <= 0.4 x power, SWR <= max_swr (1.5..4.0).
     // poll_atu: also read the tuner's forward / reflected / SWR every 0.5 s (no RF of its own). Up to kHoldMaxS seconds when power_w <= kHoldMaxW.
-    BridgeBurst bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p = {}, bool poll_atu = false);
+    BridgeBurst bridge_burst(double mhz, double power_w, double seconds, double max_swr, const Options& o, const ProgressFn& p = {}, bool poll_atu = false, bool null_hold = false);   // null_hold: up to kNullHoldMaxS
     // Our PA meter's SWR on a good 50 ohm load, per band (Calibrate with a load; 0 = not measured). The saved-setting check then wants our reading
     // within kLoadSwrMargin of it: the tuner's own meter barely sees a moderate mismatch (60 m 2026-11-28: tuner 1.00..1.32 while ours read 2.86
     // against 1.44 on the load, and overs tripped at SWR 3.0).

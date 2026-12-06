@@ -58,6 +58,19 @@ Reading read(const PaCal& c, int band, int adc_fwd, int adc_rev) {
     r.swr = std::min(25.0, (1 + q) / (1 - q));
     return r;
 }
+static double gamma_of(double swr) { return swr > 1.0 ? (swr - 1.0) / (swr + 1.0) : 0.0; }
+double swr_less_leak(double swr, double load_swr) {
+    if (!(load_swr > 1.0) || !(swr >= 1.0)) return swr;
+    const double q = std::max(0.0, gamma_of(swr) - gamma_of(load_swr));
+    return std::min(25.0, (1 + q) / (1 - q));
+}
+Reading less_leak(const Reading& r, double load_swr) {
+    if (!(load_swr > 1.0) || !r.swr || !(r.fwd_w > 0)) return r;
+    Reading o = r;
+    const double q = std::max(0.0, std::sqrt(std::min(1.0, r.rev_w / r.fwd_w)) - gamma_of(load_swr));
+    o.rev_w = r.fwd_w * q * q; o.swr = std::min(25.0, (1 + q) / (1 - q));
+    return o;
+}
 double scale_for(const ScaleFix& f, double raw_fwd_w) {
     if (!(f.scale >= kScaleMin && f.scale <= kScaleMax)) return 1.0;
     if (!(f.at_w > 0) || !(f.slope > 0)) return f.scale;

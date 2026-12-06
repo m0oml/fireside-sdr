@@ -36,7 +36,8 @@ struct FakeRadio : cal::Radio {
         return {true, false, w, w * scale, 1.05, ""};
     }
     void end_transmit() override { tx_open = false; }
-    bool stop_requested() override { return stop_after_first_drive && keyed >= 1; }
+    bool stop_now = false;                                                        // Ctrl-C pressed at a question
+    bool stop_requested() override { return stop_now || (stop_after_first_drive && keyed >= 1); }
 };
 cal::Calibration with_drive(int band) { cal::Calibration c; c.serial = "1234-5678"; c.bands[size_t(band)].drive = {{30, 25184}}; return c; }
 }  // namespace
@@ -108,4 +109,31 @@ TEST(calwizard_fits_the_meter_to_voltmeter_readings) {
     CHECK(m.slope > 0);
     ScriptIo io2; FakeRadio r2; io2.answers = {"5", "10m", "3"};                                  // above 25 MHz: left out, so nothing to do
     const auto o2 = cal::run(io2, r2, with_drive(9), "t"); CHECK(o2.aborted); CHECK_EQ(r2.keyed, 0);
+}
+
+TEST(calwizard_voltmeter_reading_can_rerun_the_carrier_or_skip_the_band) {   // 2026-12-04: a 0 V reading on 80 m left no way out
+    {   // 0 is explained and asked again (no new carrier); r runs the carrier again; then the readings fit as usual
+        ScriptIo io; FakeRadio r;
+        io.answers = {"5", "40m", "3", "YES", "150", "", "20", "51.9", "YES", "0", "r", "1.611", "3.946", "YES"};
+        const auto o = cal::run(io, r, with_drive(3), "t");
+        CHECK(o.write); CHECK_EQ(o.cal.bands[3].meter_how, std::string("voltmeter"));
+        CHECK_EQ(r.keyed, 3);                                                                     // 5 W twice (r), 30 W once
+        CHECK(io.log.find("0 V: the voltmeter saw nothing") != std::string::npos);
+    }
+    {   // s leaves the band out: its meter is unchanged, the next band still runs
+        ScriptIo io; FakeRadio r; cal::Calibration c = with_drive(3); c.bands[1].drive = {{30, 25184}};
+        io.answers = {"5", "80m 40m", "3", "YES", "150", "", "20", "51.9", "YES", "s", "1.611", "3.946", "YES"};
+        const auto o = cal::run(io, r, c, "t");
+        CHECK(o.write); CHECK(o.cal.bands[1].meter_how.empty()); CHECK_EQ(o.cal.bands[3].meter_how, std::string("voltmeter"));
+        CHECK(io.log.find("80m: left out") != std::string::npos);
+    }
+}
+
+TEST(calwizard_ctrl_c_at_a_question_stops_and_writes_nothing) {
+    struct StopIo : ScriptIo { FakeRadio* r = nullptr; int at = 0, n = 0;
+        std::string ask(const std::string& p) override { if (++n == at) r->stop_now = true; return ScriptIo::ask(p); } };
+    StopIo io; FakeRadio r; io.r = &r; io.at = 10;                                                 // Ctrl-C while the first voltmeter question waits
+    io.answers = {"5", "40m", "3", "YES", "150", "", "20", "51.9", "YES", "1.611", "3.946", "YES"};
+    const auto o = cal::run(io, r, with_drive(3), "t");
+    CHECK(o.aborted); CHECK(!o.write); CHECK(!r.tx_open && !r.rx_open); CHECK_EQ(r.keyed, 1);
 }

@@ -124,6 +124,8 @@ Fireside SDR can be the radio for WSJT-X, JTDX, JS8Call, fldigi and other progra
 - Set up once on the **Log** tab: server URL, API v2 token (and an API v1 key for the needed-DXCC hunt), **Test connection**. The token is kept in `~/.config/fireside/wavelog.env` (mode 600), never in the app's settings.
 - **Lookup box:** type a callsign, Enter = who is it and have I worked them. Enter again (or **Log**) opens the log form; Enter in a field logs; Esc cancels.
 - Every QSO is saved locally first (`~/.local/share/fireside/log.adi`). If Wavelog is unreachable it is kept in `unsent.adi`; press **Send unsent** later.
+- An FT8/FT4 QSO logged by the sequencer gets its messages both ways in the log's **notes** (Wavelog's Notes, ADIF `NOTES`), added about 10 s after the QSO ends: one line per message with the UTC time and audio frequency, e.g. `08:13:00  2630  JI1OYZ M0OML -15`. A very long QSO keeps its first 8 and last 31 lines.
+- Every FT8/FT4 decode and every over sent is also written to a file per UTC day, `~/.local/share/fireside/decodes/YYYY-MM-DD.txt` (like WSJT-X's ALL.TXT; live receive only, not recordings played back). Files older than 14 days are deleted, and the oldest go first if they pass 100 MB together.
 - **Last contacts** shows the newest 12 from Wavelog (or from this PC when offline).
 - **Logging voice (or anything) in Wavelog's own page:** tick **Send frequency, mode and power to Wavelog** (Log tab, Follow the dial card; remembered). In Wavelog's live QSO page pick the radio named on the card (default `FLEX-5000A`): band, frequency, mode and power then fill in by themselves.
   - It sends on every change, and every 5 minutes otherwise, so Wavelog keeps the radio as current.

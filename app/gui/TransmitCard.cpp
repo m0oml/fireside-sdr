@@ -372,7 +372,18 @@ void TransmitCard::report(const QString& m) { status_->setText(m); emit message(
 QString TransmitCard::statusText() const { return status_->text(); }
 
 void TransmitCard::run(const QString& what, bool pauses_receive, std::function<QString(txc::TxControl&)> job) {
+    const bool atu_job = std::exchange(atu_job_, false);
     if (worker_running_ || !tx_) return;
+    // 2026-12-05/06: a band change while another job ran (a restore, the arming) left the ATU on the old band's relays, and the next over keyed into
+    // SWR 7.9 / 26 W reflected (the gate stopped both). Any job that may transmit now sets this band's stored relays first (no RF) if they differ.
+    if (int band, ant; !atu_job && atuDue(band, ant)) {
+        atu_band_ = band; atu_ant_ = ant;
+        job = [this, band, ant, job](txc::TxControl& t) {
+            std::string msg; t.restore_relays(band, ant, [&](const std::string& m) { msg = m; });
+            const QString s = QString::fromStdString(msg); QMetaObject::invokeMethod(this, [this, s] { emit message("Transmit: before keying: " + s); }, Qt::QueuedConnection);   // the log only: the job's own result owns the status line
+            return job(t);
+        };
+    }
     if (worker_.joinable()) worker_.join();
     worker_running_ = true; job_tripped_ = false; { std::lock_guard<std::mutex> l(m_); have_last_ = false; }
     if (pauses_receive) pauseReceive();                                                      // the ALSA playback and our receive stream cannot share the radio
@@ -385,6 +396,7 @@ void TransmitCard::run(const QString& what, bool pauses_receive, std::function<Q
         QMetaObject::invokeMethod(this, [this, res, tripped]() mutable {
             if (worker_.joinable()) worker_.join();
             worker_running_ = false;
+            QTimer::singleShot(0, this, [this] { ensureAtu(); });                                    // a band change missed while this job ran: restore now (no RF)
             const QString rxnote = resumeReceive(); { QSignalBlocker b(arm_); arm_->setChecked(tx_ && tx_->armed()); }   // a refused arm springs back
             const bool sent_ok = res.endsWith(" #sent");
             // A safety stop ends the sequence and any repeat: nothing is retried by itself. Decided by the core's own trip signal (TxControl::set_trip_hook,
@@ -656,7 +668,7 @@ void TransmitCard::offerBackup() {
     }
     tx_ = s.transmit(pcmFactory()); connectTrip(); tx_->set_iq_tap(tx_tap_);
     if (!tx_) { report("The radio is not started."); return; }
-    run("Reading the EEPROM twice and saving a backup", false, [this, dir](txc::TxControl& t) {
+    atu_job_ = true; run("Reading the EEPROM twice and saving a backup", false, [this, dir](txc::TxControl& t) {
         const auto log = [this](const std::string& m) { const QString q = QString::fromStdString(m); QMetaObject::invokeMethod(this, [this, q] { emit message("Transmit: " + q); }, Qt::QueuedConnection); };
         const auto b = t.backup_eeprom(dir.toStdString(), log);
         t.arm(b.image, b.image, log); eeprom_verified_ = true;                       // just read twice and identical: that is the reference for this run
@@ -713,6 +725,7 @@ void TransmitCard::onArm(bool on) {
     tx_ = s.transmit(pcmFactory()); connectTrip(); tx_->set_iq_tap(tx_tap_);
     if (!tx_) { QSignalBlocker b(arm_); arm_->setChecked(false); report("The radio is not started."); return; }
     const int band_now = txm::band_of(rx_->dialHz()), ant_now = txAnt(); const bool restore_now = band_now >= 0 && auto_restore_->isChecked();
+    if (restore_now) { atu_band_ = band_now; atu_ant_ = ant_now; } atu_job_ = true;           // a band change during the arming is caught up when it ends (ensureAtu)
     run("Arming (reading the EEPROM)", false, [this, backup, band_now, ant_now, restore_now](txc::TxControl& t) {
         // once per app run: the EEPROM is read and compared at start-up only (later arms rely on that check)
         if (eeprom_verified_) t.arm(backup, backup);
@@ -732,6 +745,7 @@ void TransmitCard::onTune() {
     // no confirmation (user 2026-11-28: it had become tedious); the gate's limits, Stop and the 15 s per search are unchanged
     txc::Options o; o.rate = simulated_ ? 48000 : txRate(); o.mirror_q = mirror_->isChecked(); o.tx_ant = txAnt();
     if (!(o.rate > 0)) { report("The radio's ALSA playback offers no 8-channel rate (see /proc/asound/cardN/firewire/formation)."); return; }
+    if (!worker_running_) { atu_band_ = band; atu_ant_ = o.tx_ant; atu_job_ = true; }        // the tune sets the relays for this band itself
     run(QString("Tuning on %1 MHz on ANT%3 at %2 W").arg(mhz, 0, 'f', 4).arg(w).arg(o.tx_ant), true, [this, mhz, w, thr, o](txc::TxControl& t) {
         auto r = t.tune(mhz, w, thr, o, [this](const txc::Progress& p) { std::lock_guard<std::mutex> l(m_); last_ = p; have_last_ = true; });
         if (r.unkey_failed) { unkey_failed_ = true; return QString("UNKEY FAILED: ") + QString::fromStdString(r.stop); }
@@ -871,9 +885,16 @@ void TransmitCard::startSend() {
     });
 }
 
+bool TransmitCard::atuDue(int& band, int& ant) const {       // this band's stored relays are not the ones last set
+    band = txm::band_of(rx_->dialHz()); ant = txAnt();
+    if (band < 0 || !auto_restore_->isChecked() || !tx_ || !tx_->armed() || (band == atu_band_ && ant == atu_ant_)) return false;
+    return bool(tx_->memory().recall(band, ant));
+}
+void TransmitCard::ensureAtu() { int band, ant; if (!worker_running_ && atuDue(band, ant)) onRestore(); }
 void TransmitCard::onRestore() {
-    if (!tx_ || !tx_->armed()) return;
+    if (!tx_ || !tx_->armed() || worker_running_) return;
     const int band = txm::band_of(rx_->dialHz()), ant = txAnt();
+    atu_band_ = band; atu_ant_ = ant; atu_job_ = true;
     run("Restoring the ATU (no RF)", false, [band, ant](txc::TxControl& t) {
         std::string msg; const bool ok = t.restore_relays(band, ant, [&](const std::string& m) { msg = m; });
         return QString::fromStdString(msg.empty() ? (ok ? "ATU restored" : "ATU not restored") : msg);
@@ -881,7 +902,7 @@ void TransmitCard::onRestore() {
 }
 
 void TransmitCard::onRadioRunning(bool on) {
-    if (!on) { extCancel(); tx_.reset(); QSignalBlocker b(arm_); arm_->setChecked(false); arm_tried_ = false; report("Radio stopped: transmit disarmed."); }
+    if (!on) { atu_band_ = -1; extCancel(); tx_.reset(); QSignalBlocker b(arm_); arm_->setChecked(false); arm_tried_ = false; report("Radio stopped: transmit disarmed."); }
     else if (auto_arm_) QTimer::singleShot(300, this, [this] { autoArm(); });               // the EEPROM check runs as soon as the radio is up
     updateButtons();
 }
@@ -1018,7 +1039,10 @@ void TransmitCard::tick() {
     rx_->setTxMute(keyed || cw_over_);                                                  // receive audio off while keyed (our own signal; it would also feed back into the mic)           // duplex: receive follows the DDS onto the dial for the over
     lamp_->setStyleSheet(keyed ? "background:#c62828;color:white;font-weight:bold;border-radius:4px;padding:2px" : "background:#3a3a3a;color:#888;border-radius:4px;padding:2px");
     txc::Progress p; bool have; { std::lock_guard<std::mutex> l(m_); p = last_; have = have_last_; }
-    if (have) pm_->setReading(p.rd.fwd_w, p.rd.rev_w, p.rd.swr ? *p.rd.swr : 0.0, keyed); else pm_->setReading(0, 0, 0, false);
+    if (have) { const int b = txm::band_of(rx_->dialHz());                                         // shown with the bridge's own leak taken off (the gate judges the raw reading)
+                const auto rd = b >= 0 ? txm::less_leak(p.rd, leak_swr_[size_t(b)]) : p.rd;
+                pm_->setReading(rd.fwd_w, rd.rev_w, rd.swr ? *rd.swr : 0.0, keyed); }
+    else pm_->setReading(0, 0, 0, false);
     stop_->setEnabled(worker_running_ || ft_pending_ != nullptr || att_pause_ || wspr_on_);
 }
 
@@ -1058,7 +1082,8 @@ void TransmitCard::loadState() {                         // worker thread, right
     const auto c = readCalibration();                                                          // (tests: the calibration they set; no settings: none, so no transmit)                                                          // the calibration file (firesidecal writes it; never this app)
     tx_->set_calibration(c);
     for (int b = 0; b < txm::kBands; ++b) tx_->set_load_swr(b, c.bands[size_t(b)].load_swr);   // the saved-setting tune check: our meter on a good load
-    QMetaObject::invokeMethod(this, [this] { loadCheckedCal(); updateButtons(); }, Qt::QueuedConnection);
+    std::array<double, txm::kBands> leak{}; for (int b = 0; b < txm::kBands; ++b) leak[size_t(b)] = c.bands[size_t(b)].load_swr;
+    QMetaObject::invokeMethod(this, [this, leak] { leak_swr_ = leak; loadCheckedCal(); updateButtons(); }, Qt::QueuedConnection);
 }
 void TransmitCard::saveState() {
     if (no_settings()) return;

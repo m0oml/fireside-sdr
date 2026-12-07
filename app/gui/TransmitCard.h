@@ -16,7 +16,7 @@
 #include "fireside/cw_practice.h"
 #include "fireside/vox.h"
 #include <functional>
-class QCheckBox; class QComboBox; class QDialog; class QDoubleSpinBox; class QLabel; class QLineEdit; class QProgressBar; class QPushButton; class QSpinBox; class QTimer;
+class QAbstractButton; class QCheckBox; class QComboBox; class QDialog; class QDoubleSpinBox; class QLabel; class QLineEdit; class QProgressBar; class QPushButton; class QSpinBox; class QTimer;
 class RadioPanel; class ReceiverPanel; class PowerMeter; class AudioPanel;
 
 // The radio's transmit controls on the Receiver screen: transmit gets ready by itself once the radio runs (EEPROM check + PA bias; a Retry button only if that fails), ATU Tune at a chosen power (default 3 W), Measure drive (2 W ramp,
@@ -110,6 +110,7 @@ public:
     // is armed, the owning program holds PTT and has talked to us in the last 15 s, at most 5 minutes, in an amateur band with a measured drive level,
     // with the direct FireWire stream running (receive keeps going). Stop, unticking, a radio stop and the program disconnecting all unkey.
     fireside::rigctl::PttRequest* pttRequest();
+    fireside::rigctl::AutoControl* autoControl();       /* CAT \get_auto / \set_auto: seq, needed, cq = the same clicks on this card */
     QCheckBox* extAllowBox() const { return ext_allow_; }
     QDoubleSpinBox* extPowerBox() const { return ext_w_; }
     bool extOverRunning() const { return ext_over_.load(); }
@@ -143,6 +144,7 @@ private:
     std::shared_ptr<fireside::txo::IqTap> tx_tap_ = std::make_shared<fireside::txo::IqTap>();   // the transmitted I/Q for the receiver's transmit picture (display only)
     bool pttActive() const { return ptt_btn_ || ptt_key_ || ptt_mic_ || ptt_jack_; }
     void onPttChanged(); void startVoice(); void connectTrip();
+    struct CatAuto; std::unique_ptr<CatAuto> cat_auto_; int catSetAuto(const std::string& name, bool on); QAbstractButton* catAutoButton(const std::string& name) const;
     struct ExtPtt; std::unique_ptr<ExtPtt> ext_; QCheckBox* ext_allow_ = nullptr; QDoubleSpinBox* ext_w_ = nullptr;
     std::atomic<int> ext_owner_{-1}; std::atomic<bool> ext_ptt_{false}, ext_allowed_{false}, ext_over_{false}; std::atomic<qint64> ext_beat_ms_{0};
     static constexpr qint64 kExtWatchdogMs = 15000; static constexpr double kExtMaxKeyS = 300;   // 5 min: every common SSTV mode (PD290 289 s, Scottie DX 269 s); user 2026-11-27

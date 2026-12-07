@@ -254,6 +254,41 @@ struct TransmitCard::ExtPtt : rigctl::PttRequest {
     bool request_ptt(int client, bool on) override { return c->requestExt(client, on); }
     void heartbeat(int client) override { c->extHeartbeat(client); }
 };
+// ---- the auto options over CAT (user 2026-12-07): exactly the clicks on this card, with their checks ----------------------------------
+struct TransmitCard::CatAuto : rigctl::AutoControl {
+    TransmitCard* c;
+    explicit CatAuto(TransmitCard* t) : c(t) {}
+    int get_auto(const std::string& n, bool& on) override {
+        if (n == "stop") { on = false; return rigctl::kOk; }
+        QAbstractButton* b = c->catAutoButton(n); if (!b) return rigctl::kEInval;
+        on = b->isChecked(); return rigctl::kOk;
+    }
+    int set_auto(const std::string& n, bool on) override { return c->catSetAuto(n, on); }
+};
+QAbstractButton* TransmitCard::catAutoButton(const std::string& n) const {   // the CAT names of the card's auto options. Not here on purpose:
+    // "Let other programs key" (CAT must never grant itself keying), the PTT sources, VOX and the hardware options.
+    if (n == "seq") return auto_seq_;            // Auto sequence + log (auto reply)
+    if (n == "needed") return hunt_idle_;        // Call needed when idle
+    if (n == "cq") return auto_cq_;              // Auto CQ
+    if (n == "attended") return ft_repeat_;      // Attended CQ
+    if (n == "clear") return ft_clear_;          // Clear freq
+    if (n == "atu") return auto_restore_;        // restore the ATU on band change
+    if (n == "wspr") return wspr_beacon_;        // WSPR beacon
+    if (n == "wspr_upload") return wspr_upload_; // upload WSPR spots
+    return nullptr;
+}
+rigctl::AutoControl* TransmitCard::autoControl() { if (!cat_auto_) cat_auto_ = std::make_unique<CatAuto>(this); return cat_auto_.get(); }
+int TransmitCard::catSetAuto(const std::string& n, bool on) {
+    if (n == "stop") { if (on) { emit message("CAT: Stop"); stop_->click(); } return rigctl::kOk; }   // the Stop button: unkeys, cancels what is queued
+    QAbstractButton* b = catAutoButton(n);
+    if (!b) return rigctl::kEInval;
+    if (b->isChecked() == on) return rigctl::kOk;
+    if (!on && !b->isEnabled()) { b->setChecked(false); return rigctl::kOk; }               // e.g. "needed" greyed by Auto sequence off: off is never refused
+    if (on && !b->isEnabled()) { emit message(QString("CAT: auto option \"%1\" refused: not available now (as on the card)").arg(QString::fromStdString(n))); return rigctl::kERejected; }
+    emit message(QString("CAT: auto option \"%1\" %2").arg(QString::fromStdString(n), on ? "on" : "off"));
+    b->click();                                                                              // the card's own handler: same checks, same messages
+    return b->isChecked() == on ? rigctl::kOk : rigctl::kERejected;                          // Auto CQ unticks itself when it could not start (reason on the status line)
+}
 rigctl::PttRequest* TransmitCard::pttRequest() { if (!ext_) ext_ = std::make_unique<ExtPtt>(this); return ext_.get(); }
 static qint64 now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void TransmitCard::extHeartbeat(int client) { if (client == ext_owner_) ext_beat_ms_ = now_ms(); }
@@ -416,7 +451,8 @@ void TransmitCard::run(const QString& what, bool pauses_receive, std::function<Q
                 if (seq_cq || (plain && last_sent_.startsWith("CQ "))) { if (++att_count_ >= att_calls_) { resend = false; att_pause = true; } }
                 else if (plain && ++att_count_ >= att_calls_) { resend = false; att_cq = true; }
             }
-            if (seq_ && !seq_->describe().empty()) res += "  " + QString::fromStdString(seq_->describe()) + ".";
+            if (seq_ && seq_->active() && !seq_->describe().empty())   // an ended QSO ("gave up") is not repeated after later jobs
+                res += "  " + QString::fromStdString(seq_->describe()) + ".";
             if (res.endsWith(" #sent")) res.chop(6);
             report(res + rxnote); saveState(); updateButtons(); updateMemoryLabel();
             if (resend) QTimer::singleShot(200, this, [this, g = stop_gen_] { if (g == stop_gen_) queueSend(); });   // Stop in between cancels it             // calling: the next slot of the same parity

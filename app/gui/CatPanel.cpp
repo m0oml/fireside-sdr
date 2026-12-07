@@ -34,10 +34,16 @@ struct CatPanel::Fwd : fireside::rigctl::PttRequest {
     void heartbeat(int client) override { if (p->ptt_) p->ptt_->heartbeat(client); }
 };
 
+struct CatPanel::AutoFwd : fireside::rigctl::AutoControl {
+    CatPanel* p; explicit AutoFwd(CatPanel* c) : p(c) {}
+    int get_auto(const std::string& n, bool& on) override { return p->auto_ ? p->auto_->get_auto(n, on) : fireside::rigctl::kENavail; }
+    int set_auto(const std::string& n, bool on) override { return p->auto_ ? p->auto_->set_auto(n, on) : fireside::rigctl::kENavail; }
+};
+
 static bool no_settings() { return qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS"); }
 
 CatPanel::CatPanel(ReceiverPanel* rx, std::function<bool()> keyed, std::function<bool()> tx_busy, QWidget* parent)
-    : QWidget(parent), backend_(new Rx), server_(new QTcpServer(this)), fwd_(new Fwd(this)) {
+    : QWidget(parent), backend_(new Rx), server_(new QTcpServer(this)), fwd_(new Fwd(this)), auto_fwd_(new AutoFwd(this)) {
     backend_->rx = rx; backend_->key = std::move(keyed); backend_->busy = std::move(tx_busy);
     auto* col = new QVBoxLayout(this); col->setContentsMargins(0, 0, 0, 0); col->setSpacing(6);
     auto* row = new QHBoxLayout; row->setSpacing(8);
@@ -83,7 +89,7 @@ int CatPanel::port() const { return server_->isListening() ? int(server_->server
 void CatPanel::onNewConnection() {
     while (QTcpSocket* s = server_->nextPendingConnection()) {
         const int id = next_id_++; ids_[s] = id;
-        sessions_[s] = std::make_unique<fireside::rigctl::Session>(*backend_, fwd_.get(), id);
+        sessions_[s] = std::make_unique<fireside::rigctl::Session>(*backend_, fwd_.get(), id, auto_fwd_.get());
         connect(s, &QTcpSocket::readyRead, this, [this, s] { onReadyRead(s); });
         connect(s, &QTcpSocket::disconnected, this, [this, s] { release(s); sessions_.erase(s); ids_.erase(s); s->deleteLater(); updateStatus(); });
     }

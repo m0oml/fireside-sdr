@@ -152,7 +152,7 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
     {   // CAT for other programs (Hamlib NET rigctl on 127.0.0.1): dial and mode through the receiver's own tuning path; PTT requests go to the Transmit card, which decides
         cat_ = new CatPanel(receiver_, [this] { return tx_card_ && tx_card_->keyedNow(); }, [this] { return tx_card_ && (tx_card_->busy() || tx_card_->sendQueued()); });
         auto* cl = new QVBoxLayout; cl->addWidget(cat_); device_col_->insertWidget(device_col_->count() - 2, theme::makeCard("CAT (other programs)", cl));
-        if (tx_card_) cat_->setPttRequest(tx_card_->pttRequest());              // the only way a CAT client can ask to key: the Transmit card decides
+        if (tx_card_) { cat_->setPttRequest(tx_card_->pttRequest()); cat_->setAutoControl(tx_card_->autoControl()); }              // the only way a CAT client can ask to key: the Transmit card decides
     }
     {   // other programs: receive audio to the virtual device, and the "External program" switch
         if (audio_panel_) audio_panel_->setReceiver(receiver_);
@@ -239,7 +239,7 @@ void MainWindow::pollStatusBar() {
     colour(psu_, keyed ? nullptr : rx_avg_v_ < 12.5 || rx_avg_v_ >= 15.0 ? "#ff5252" : rx_avg_v_ < 13.0 ? "#ffb454" : nullptr);   // judged on receive only (the lead's drop on transmit is not a supply fault)
     if (tc) { const double c = fireside::txm::pa_temp_c(int(*tc)); pa_temp_->setText(QString("PA: %1 \u00B0C").arg(c, 0, 'f', 0)); colour(pa_temp_, c >= 100 ? "#ff5252" : c >= 70 ? "#ffb454" : nullptr); }
 }
-MainWindow::~MainWindow() { if (cat_) cat_->setPttRequest(nullptr); }   // the Transmit card may go first: CAT must not reach it then
+MainWindow::~MainWindow() { if (cat_) { cat_->setPttRequest(nullptr); cat_->setAutoControl(nullptr); } }   // the Transmit card may go first: CAT must not reach it then
 
 void MainWindow::applyExternal(bool on, bool restoring) {
     QCheckBox* seq = tx_card_ ? tx_card_->autoSeqBox() : nullptr; QCheckBox* up = psk_panel_ ? psk_panel_->uploadBox() : nullptr;

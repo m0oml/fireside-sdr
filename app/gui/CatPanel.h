@@ -24,6 +24,7 @@ public:
     uint64_t refusedPtt() const { return refused_ptt_; }
     QString statusText() const;
     QCheckBox* enableBox() const { return enable_; }
+    void setAutoControl(fireside::rigctl::AutoControl* a) { auto_ = a; }   // \get_auto / \set_auto go there (the Transmit card); none: RPRT -11
     void setPttRequest(fireside::rigctl::PttRequest* p) { ptt_ = p; }   // each client's set_ptt goes there; a client that disconnects is released
 private:
     void onNewConnection(); void onReadyRead(QTcpSocket* s); void updateStatus(); void save();
@@ -32,5 +33,6 @@ private:
     fireside::rigctl::PttRequest* ptt_ = nullptr; std::map<QTcpSocket*, int> ids_; int next_id_ = 1; void release(QTcpSocket* s);
     struct Fwd;                                         // what every session holds: forwards to ptt_ (refuses while none is attached)
     std::unique_ptr<Fwd> fwd_;
+    fireside::rigctl::AutoControl* auto_ = nullptr; struct AutoFwd; std::unique_ptr<AutoFwd> auto_fwd_;
     QCheckBox* enable_; QSpinBox* port_; QLabel* status_; QTimer* tick_; QString last_, error_; uint64_t refused_ptt_ = 0, commands_ = 0; bool loading_ = false;
 };

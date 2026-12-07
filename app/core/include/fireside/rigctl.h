@@ -44,18 +44,27 @@ struct PttRequest {
     virtual void heartbeat(int client) = 0;
 };
 
+// Fireside's own auto options (not Hamlib): \get_auto <name> and \set_auto <name> <0|1>, names "seq" (Auto sequence + log),
+// "needed" (Call needed when idle) and "cq" (Auto CQ). The app does exactly what the same click on the Transmit card does, with the
+// same checks: set returns kOk, kERejected (the card would not allow it now) or kEInval (unknown name). Turning an option off is never refused.
+struct AutoControl {
+    virtual ~AutoControl() = default;
+    virtual int get_auto(const std::string& name, bool& on) = 0;
+    virtual int set_auto(const std::string& name, bool on) = 0;
+};
+
 // One client connection: bytes in, reply bytes out. Commands may come several to a line ("F 7074000 M USB 2400") or one per line,
 // in short ("f") or long ("\get_freq") form, with the extended-response prefixes "+", ";", "|", ",".
 class Session {
 public:
-    explicit Session(Backend& b, PttRequest* ptt = nullptr, int client = 0) : b_(b), ptt_(ptt), client_(client) {}
+    explicit Session(Backend& b, PttRequest* ptt = nullptr, int client = 0, AutoControl* autos = nullptr) : b_(b), ptt_(ptt), client_(client), auto_(autos) {}
     std::string feed(const std::string& bytes);
     bool closed() const { return closed_; }                // the client sent q / \quit
     uint64_t refused_ptt() const { return refused_ptt_; }
     uint64_t commands() const { return commands_; }
     std::string last_command() const { return last_; }
 private:
-    Backend& b_; PttRequest* ptt_; int client_; std::string buf_; bool closed_ = false; int data_req_ = -1;   // -1: the client never set a mode (data follows the decoder); 0 / 1: what it last asked for
+    Backend& b_; PttRequest* ptt_; int client_; AutoControl* auto_; std::string buf_; bool closed_ = false; int data_req_ = -1;   // -1: the client never set a mode (data follows the decoder); 0 / 1: what it last asked for
     uint64_t refused_ptt_ = 0, commands_ = 0; std::string last_;
     std::string line(const std::string& text);
 };

@@ -134,3 +134,22 @@ TEST(rigctl_s_meter_level_is_read_only_and_keeps_a_keying_client_alive) {
     CHECK_EQ(p.n, 6);                                                                           // every poll is a heartbeat
     CHECK_EQ(r.sets + r.mode_sets, 0); CHECK(dump_state().find("0x40000000\n") != std::string::npos);
 }
+namespace {
+struct FakeAuto : AutoControl {
+    bool seq = true, needed = false, cq = false, allow = true; int sets = 0;
+    bool* find(const std::string& n) { return n == "seq" ? &seq : n == "needed" ? &needed : n == "cq" ? &cq : nullptr; }
+    int get_auto(const std::string& n, bool& on) override { bool* v = find(n); if (!v) return kEInval; on = *v; return kOk; }
+    int set_auto(const std::string& n, bool on) override { ++sets; bool* v = find(n); if (!v) return kEInval; if (on && !allow) return kERejected; *v = on; return kOk; }
+};
+}  // namespace
+TEST(rigctl_auto_options_go_only_through_the_auto_control) {
+    FakeRig r; FakeAuto a; Session s(r, nullptr, 1, &a);
+    CHECK_EQ(s.feed("\\get_auto needed\n"), std::string("0\n"));
+    CHECK_EQ(s.feed("\\set_auto needed 1\n"), std::string("RPRT 0\n")); CHECK(a.needed);
+    CHECK_EQ(s.feed("+\\get_auto needed\n"), std::string("get_auto: needed\nAuto: 1\nRPRT 0\n"));
+    CHECK_EQ(s.feed("\\set_auto bogus 1\n"), std::string("RPRT -1\n"));
+    CHECK_EQ(s.feed("\\set_auto cq 2\n"), std::string("RPRT -1\n")); CHECK_EQ(a.sets, 2);   // a bad value never reaches the app
+    a.allow = false; CHECK_EQ(s.feed("\\set_auto cq 1\n"), std::string("RPRT -9\n")); CHECK(!a.cq);
+    CHECK_EQ(s.feed("\\set_auto needed 0\n"), std::string("RPRT 0\n")); CHECK(!a.needed);   // off is never refused
+    Session none(r); CHECK_EQ(none.feed("\\set_auto seq 1\n"), std::string("RPRT -11\n")); CHECK_EQ(none.feed("\\get_auto seq\n"), std::string("RPRT -11\n"));
+}

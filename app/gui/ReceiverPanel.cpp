@@ -1,4 +1,5 @@
 #include "ReceiverPanel.h"
+#include <QElapsedTimer>
 #include "fireside/award.h"
 #include "fireside/tx_meter.h"
 #include "fireside/bandplan.h"
@@ -1383,7 +1384,15 @@ void ReceiverPanel::setTransmitting(bool keyed, double below) {
     if (keyed == tx_on_dial_ && (!keyed || below == tx_dds_below_)) return;
     tx_on_dial_ = keyed; tx_dds_below_ = keyed ? below : 0; const QString keep = note_; applySettings(); note_ = keep; updateStatus();
 }
-void ReceiverPanel::peekDecode() { engine_.peek_decoder(); std::string t; if (engine_.take_text(t) > 0) addDecodedText(QString::fromStdString(t)); }
+void ReceiverPanel::peekDecode() {                         // before our over: the slot heard so far. Timed (2026-12-10: overs started 3-5 s late on busy bands)
+    QElapsedTimer t0; t0.start();
+    engine_.peek_decoder(); const qint64 dec_ms = t0.elapsed();
+    std::string t; const size_t n = engine_.take_text(t); int lines = 0; for (char c : t) lines += c == '\n';
+    if (n > 0) addDecodedText(QString::fromStdString(t));
+    const qint64 all_ms = t0.elapsed();
+    if (all_ms > 1000) appLog("receiver", QString("slow decode before TX: %1 s (decoder %2 s incl. waiting for it, %3 line(s) shown in %4 s); %5")
+                                         .arg(all_ms / 1000.0, 0, 'f', 2).arg(dec_ms / 1000.0, 0, 'f', 2).arg(lines).arg((all_ms - dec_ms) / 1000.0, 0, 'f', 2).arg(QString::fromStdString(engine_.status().decoder)));
+}
 void ReceiverPanel::clearQso() { if (qso_text_) qso_text_->clear(); qso_partner_.clear(); done_qsos_.clear(); qso_start_block_ = -1; placeQsoCancel(); emit qsoCleared(); }
 void ReceiverPanel::placeQsoCancel() {                    // the x sits at the right end of the current QSO's header line, while that line is on screen
     if (!qso_cancel_) return;

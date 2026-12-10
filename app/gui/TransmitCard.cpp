@@ -480,7 +480,11 @@ void TransmitCard::run(const QString& what, bool pauses_receive, std::function<Q
 double TransmitCard::txRate() { double r = 0; return fw_iso_duplex_running(&r) ? r : playbackRate(); }   // duplex: the stream's rate
 void TransmitCard::pauseReceive() {
     if (simulated_ || paused_live_) return;
-    if (fw_iso_duplex_running()) { rx_->peekDecode(); return; }                              // duplex: receive keeps running; just read the slot so far
+    if (fw_iso_duplex_running()) {                                                           // duplex: receive keeps running; just read the slot so far
+        // Once per over (2026-12-10): startSend reads the slot, then run() called this again. On a busy band the first read ends after the slot
+        // boundary, and the second then waited ~3 s for the full decode of that slot: the over started 3-5 s late or missed its slot.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch(); if (now - peeked_ms_ < 5000) return;
+        peeked_ms_ = now; rx_->peekDecode(); return; }
     paused_rate_ = rx_->liveRate(); paused_live_ = rx_->closeLive();                        // closeLive decodes the slot heard so far first (an answer to us)
 }
 QString TransmitCard::resumeReceive() {

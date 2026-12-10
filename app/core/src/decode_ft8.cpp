@@ -499,6 +499,15 @@ std::vector<Ft8Message> decode_slot_with(const float* audio, size_t n, HashTable
         }
         monitor_free(&mon);
         const size_t first = out.size() - fresh.size();
+        if (quick) {                                                                                      // one pass: nothing is decoded after this, so nothing is subtracted.
+            // The fit below was 86 % of the quick pass's time (1.2 s on a busy 40 m slot, 2026-12-10, before our over). Its time and frequency come from
+            // the decode instead: a deep decode's own, or the waterfall's place less its measured lag (sd 0.013 s). The full decode refines them later.
+            for (size_t k = 0; k < fresh.size(); ++k) {
+                const double t_true = fresh[k].deep ? fresh[k].t_s : fresh[k].t_s - kWaterfallLagSymbols * (ft4 ? FT4_SYMBOL_PERIOD : FT8_SYMBOL_PERIOD);
+                out[first + k].dt = t_true - 0.5; out[first + k].freq = fresh[k].f0;
+            }
+            break;
+        }
         for (size_t k = 0; k < fresh.size(); ++k) {                                                        // fit each new signal, report its true start, subtract it
             const Waveform w = make_waveform(fresh[k].tones, ft4, fresh[k].f0);
             const Fit f = refine(resid.data(), long(resid.size()), w, fresh[k].t_s);

@@ -200,6 +200,7 @@ private:
     fireside::seq::Sequencer& sequencer(); int test_tries_ = 0;
     static constexpr int kNeededTries = 6;                                         // a needed-DXCC station calling CQ: this many tries, then it rests 30 min (user 2026-11-29; 6 from 2026-12-03)
     bool needed_pending_ = false; void callNeeded();
+    qint64 peeked_ms_ = 0;                                                           /* duplex: when the slot was last read before an over (once per over) */
     QCheckBox* hunt_idle_ = nullptr; bool huntIdle() const;            // "Call needed when idle": the hunt answers while only listening
 public:
     QCheckBox* huntIdleBox() const { return hunt_idle_; }

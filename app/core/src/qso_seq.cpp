@@ -188,6 +188,7 @@ std::optional<QsoLog> Sequencer::take_log() {
 std::string Sequencer::describe() const {
     if (st_ == Stage::Idle) return "";
     if (st_ == Stage::Cq) return "Calling CQ (try " + std::to_string(tries_) + ")";
+    if (dx_.empty()) return st_ == Stage::GaveUp ? "Calling CQ: stopped, no answer" : "";        // a CQ run that ended unanswered
     std::string s = "QSO " + dx_ + ": " + stage_name(st_);
     if (!sent_.empty()) s += ", sent " + sent_;
     if (!rcvd_.empty()) s += ", rcvd " + rcvd_;

@@ -264,7 +264,21 @@ struct TransmitCard::CatAuto : rigctl::AutoControl {
         on = b->isChecked(); return rigctl::kOk;
     }
     int set_auto(const std::string& n, bool on) override { return c->catSetAuto(n, on); }
+    int get_power(const std::string& n, double& w) override { QDoubleSpinBox* b = c->catPowerBox(n); if (!b) return rigctl::kEInval; w = b->value(); return rigctl::kOk; }
+    int set_power(const std::string& n, double w) override { return c->catSetPower(n, w); }
 };
+QDoubleSpinBox* TransmitCard::catPowerBox(const std::string& n) const {   // the CAT names of the card's power boxes (user 2026-12-11)
+    if (n == "ft") return ft_w_; if (n == "voice") return voice_w_; if (n == "cw") return cw_w_; if (n == "wspr") return wspr_w_; if (n == "cat") return ext_w_;
+    return nullptr;
+}
+int TransmitCard::catSetPower(const std::string& n, double w) {   // as typing it in the box: its range, its saved setting; the over's limits are unchanged
+    QDoubleSpinBox* b = catPowerBox(n);
+    if (!b) return rigctl::kEInval;
+    if (w < b->minimum() || w > b->maximum()) { emit message(QString("CAT: %1 power %2 W refused: the box takes %3-%4 W").arg(QString::fromStdString(n)).arg(w).arg(b->minimum()).arg(b->maximum())); return rigctl::kEInval; }
+    if (worker_running_) { emit message(QString("CAT: %1 power refused while transmitting").arg(QString::fromStdString(n))); return rigctl::kERejected; }
+    b->setValue(w); emit message(QString("CAT: %1 power %2 W").arg(QString::fromStdString(n)).arg(b->value()));
+    return rigctl::kOk;
+}
 QAbstractButton* TransmitCard::catAutoButton(const std::string& n) const {   // the CAT names of the card's auto options. Not here on purpose:
     // "Let other programs key" (CAT must never grant itself keying), the PTT sources, VOX and the hardware options.
     if (n == "seq") return auto_seq_;            // Auto sequence + log (auto reply)

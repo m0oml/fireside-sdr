@@ -51,6 +51,10 @@ struct AutoControl {
     virtual ~AutoControl() = default;
     virtual int get_auto(const std::string& name, bool& on) = 0;
     virtual int set_auto(const std::string& name, bool on) = 0;
+    // \get_power <name> / \set_power <name> <watts> (user 2026-12-11): the Transmit card's power boxes, names "ft" (FT8/FT4), "voice",
+    // "cw", "wspr", "cat" (other programs' keying). Set returns kOk, kEInval (unknown name, or outside the box's range) or kERejected (transmitting).
+    virtual int get_power(const std::string&, double&) { return kENavail; }
+    virtual int set_power(const std::string&, double) { return kENavail; }
 };
 
 // One client connection: bytes in, reply bytes out. Commands may come several to a line ("F 7074000 M USB 2400") or one per line,

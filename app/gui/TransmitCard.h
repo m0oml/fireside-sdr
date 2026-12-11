@@ -144,7 +144,7 @@ private:
     std::shared_ptr<fireside::txo::IqTap> tx_tap_ = std::make_shared<fireside::txo::IqTap>();   // the transmitted I/Q for the receiver's transmit picture (display only)
     bool pttActive() const { return ptt_btn_ || ptt_key_ || ptt_mic_ || ptt_jack_; }
     void onPttChanged(); void startVoice(); void connectTrip();
-    struct CatAuto; std::unique_ptr<CatAuto> cat_auto_; int catSetAuto(const std::string& name, bool on); QAbstractButton* catAutoButton(const std::string& name) const;
+    struct CatAuto; std::unique_ptr<CatAuto> cat_auto_; int catSetAuto(const std::string& name, bool on); QAbstractButton* catAutoButton(const std::string& name) const; QDoubleSpinBox* catPowerBox(const std::string& name) const; int catSetPower(const std::string& name, double w);
     struct ExtPtt; std::unique_ptr<ExtPtt> ext_; QCheckBox* ext_allow_ = nullptr; QDoubleSpinBox* ext_w_ = nullptr;
     std::atomic<int> ext_owner_{-1}; std::atomic<bool> ext_ptt_{false}, ext_allowed_{false}, ext_over_{false}; std::atomic<qint64> ext_beat_ms_{0};
     static constexpr qint64 kExtWatchdogMs = 15000; static constexpr double kExtMaxKeyS = 300;   // 5 min: every common SSTV mode (PD290 289 s, Scottie DX 269 s); user 2026-11-27

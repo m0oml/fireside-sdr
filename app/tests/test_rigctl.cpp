@@ -140,8 +140,21 @@ struct FakeAuto : AutoControl {
     bool* find(const std::string& n) { return n == "seq" ? &seq : n == "needed" ? &needed : n == "cq" ? &cq : nullptr; }
     int get_auto(const std::string& n, bool& on) override { bool* v = find(n); if (!v) return kEInval; on = *v; return kOk; }
     int set_auto(const std::string& n, bool on) override { ++sets; bool* v = find(n); if (!v) return kEInval; if (on && !allow) return kERejected; *v = on; return kOk; }
+    double ft_w = 35; int psets = 0;
+    int get_power(const std::string& n, double& w) override { if (n != "ft") return kEInval; w = ft_w; return kOk; }
+    int set_power(const std::string& n, double w) override { ++psets; if (n != "ft" || w < 1 || w > 100) return kEInval; if (!allow) return kERejected; ft_w = w; return kOk; }
 };
 }  // namespace
+TEST(rigctl_power_goes_only_through_the_auto_control) {
+    FakeRig r; FakeAuto a; Session s(r, nullptr, 1, &a);
+    CHECK_EQ(s.feed("\\get_power ft\n"), std::string("35\n"));
+    CHECK_EQ(s.feed("\\set_power ft 60\n"), std::string("RPRT 0\n")); CHECK_EQ(a.ft_w, 60.0);
+    CHECK_EQ(s.feed("+\\get_power ft\n"), std::string("get_power: ft\nPower: 60\nRPRT 0\n"));
+    CHECK_EQ(s.feed("\\set_power ft 60W\n"), std::string("RPRT -1\n")); CHECK_EQ(s.feed("\\set_power ft nan\n"), std::string("RPRT -1\n")); CHECK_EQ(a.psets, 1);   // bad numbers never reach the app
+    CHECK_EQ(s.feed("\\set_power ft 500\n"), std::string("RPRT -1\n")); CHECK_EQ(a.ft_w, 60.0);
+    a.allow = false; CHECK_EQ(s.feed("\\set_power ft 20\n"), std::string("RPRT -9\n")); CHECK_EQ(a.ft_w, 60.0);
+    Session none(r); CHECK_EQ(none.feed("\\set_power ft 10\n"), std::string("RPRT -11\n"));
+}
 TEST(rigctl_auto_options_go_only_through_the_auto_control) {
     FakeRig r; FakeAuto a; Session s(r, nullptr, 1, &a);
     CHECK_EQ(s.feed("\\get_auto needed\n"), std::string("0\n"));

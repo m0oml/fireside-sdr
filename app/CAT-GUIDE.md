@@ -82,3 +82,31 @@ Example: move to 20 m and hunt needed stations:
 ```
 printf 'F 14074000\n\\set_auto seq 1\n\\set_auto needed 1\nq\n' | nc 127.0.0.1 4532
 ```
+
+## Transmit power
+
+Two more of Fireside's own commands, sent the same way as the auto options. They set the power boxes on the transmit card.
+
+| Command | What it does |
+|---|---|
+| `\set_power <name> <watts>` | Set the power, for example `\set_power ft 60` |
+| `\get_power <name>` | Read the power in watts |
+
+| Name | The power box on the transmit card |
+|---|---|
+| `ft` | FT8 / FT4 |
+| `voice` | Voice (SSB, AM, FM) |
+| `cw` | CW |
+| `wspr` | WSPR beacon |
+| `cat` | Other programs' keying (**Let other programs key**) |
+
+- **Same as typing it in the box:** the box's own range applies, and the value is remembered like any other.
+- **The limits don't change:** the forward-power, reflected-power and SWR limits of each over still apply.
+- **Refused:** `RPRT -9` while transmitting; change the power between overs. The new power is used from the next over.
+- **Unknown:** an unknown name, a power outside the box's range or a value that isn't a number answers `RPRT -1`.
+- **Logged:** every change is written to the log ("CAT: ft power 60 W").
+
+Example: 60 W for FT8, then Auto CQ off:
+```
+printf '\\set_power ft 60\n\\set_auto cq 0\nq\n' | nc 127.0.0.1 4532
+```

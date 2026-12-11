@@ -38,6 +38,8 @@ struct CatPanel::AutoFwd : fireside::rigctl::AutoControl {
     CatPanel* p; explicit AutoFwd(CatPanel* c) : p(c) {}
     int get_auto(const std::string& n, bool& on) override { return p->auto_ ? p->auto_->get_auto(n, on) : fireside::rigctl::kENavail; }
     int set_auto(const std::string& n, bool on) override { return p->auto_ ? p->auto_->set_auto(n, on) : fireside::rigctl::kENavail; }
+    int get_power(const std::string& n, double& w) override { return p->auto_ ? p->auto_->get_power(n, w) : fireside::rigctl::kENavail; }
+    int set_power(const std::string& n, double w) override { return p->auto_ ? p->auto_->set_power(n, w) : fireside::rigctl::kENavail; }
 };
 
 static bool no_settings() { return qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS"); }

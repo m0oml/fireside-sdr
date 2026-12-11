@@ -290,7 +290,7 @@ TEST(ft8_quick_pass_before_our_over_finds_a_weak_answer_at_the_callers_frequency
         const double s = std::sqrt(0.045 / (std::pow(10.0, snr_db / 10.0) * 2500.0 / 24000.0));
         auto slot = synth_ft8(msg, 2254, 48000, 0.3, 0.5); add_noise(slot, s, 100 + uint32_t(k)); slot.resize(size_t(48000 * 14.5));
         for (int f = 0; f < 2; ++f) {
-            Ft8Options o; o.my_call = "M0OML"; Ft8Decoder d(o); std::string out;
+            Ft8Options o; o.my_call = "M0OML"; o.full_before_tx = false; Ft8Decoder d(o); std::string out;
             if (f) d.set_focus({2254.0});
             for (size_t i = 0; i < slot.size(); i += 4800) d.process(slot.data() + i, std::min<size_t>(4800, slot.size() - i), out);
             const auto t0 = std::chrono::steady_clock::now(); d.peek(out); const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -306,7 +306,7 @@ TEST(ft8_quick_pass_targeted_search_at_the_partners_frequency_finds_nothing_in_n
     int falses = 0; std::string seen;
     for (uint32_t seed = 1; seed <= 40; ++seed) {
         std::vector<float> noise(size_t(48000 * 14.5), 0.0f); add_noise(noise, 1.0, 900 + seed);
-        Ft8Options o; o.my_call = "M0OML"; Ft8Decoder d(o); d.set_focus({1733.0, 900.0}); std::string out;
+        Ft8Options o; o.my_call = "M0OML"; o.full_before_tx = false; Ft8Decoder d(o); d.set_focus({1733.0, 900.0}); std::string out;
         for (size_t i = 0; i < noise.size(); i += 4800) d.process(noise.data() + i, std::min<size_t>(4800, noise.size() - i), out);
         d.peek(out); if (!out.empty()) { ++falses; seen += out; }
     }
@@ -333,7 +333,7 @@ TEST(ft8_quick_pass_on_a_crowded_band_finds_a_weak_first_answer_at_the_called_st
         }
         add_noise(slot, s, 300 + uint32_t(k)); slot.resize(size_t(48000 * 14.5));
         for (int f = 0; f < 2; ++f) {
-            Ft8Options o; o.my_call = "M0OML"; Ft8Decoder d(o); std::string out;
+            Ft8Options o; o.my_call = "M0OML"; o.full_before_tx = false; Ft8Decoder d(o); std::string out;
             if (f) d.set_focus({1733.0});
             for (size_t i = 0; i < slot.size(); i += 4800) d.process(slot.data() + i, std::min<size_t>(4800, slot.size() - i), out);
             const auto t0 = std::chrono::steady_clock::now(); d.peek(out); const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -343,4 +343,22 @@ TEST(ft8_quick_pass_on_a_crowded_band_finds_a_weak_first_answer_at_the_called_st
     }
     std::printf("  crowded band, weak first answer: quick %d/%d, quick + focus %d/%d (slowest %.2f s, plain %.2f s), full decode %d/%d\n", plain, kTrials, focused, kTrials, t_focus, t_plain, full, kTrials);
     CHECK(focused >= kTrials - 1); CHECK(focused > plain); CHECK(t_focus < t_plain + 0.3);            // the targeted tries cost little next to the pass itself (decided before our slot)
+}
+
+TEST(ft8_full_decode_before_our_over_finds_a_weak_answer_without_focus) {
+    // 2026-12-10: with threads, peek() also runs the full decode of the slot so far: a weak answer is found with no focus at all (R3XBS's R-19
+    // and LY2BBF's call at -16 on 40 m were only seen after our next over had started). No deadline here (not wall clock): it waits for it.
+    const std::string msg = "M0OML LY3CY R-16"; int quick = 0, full = 0; const int kTrials = 6;
+    for (int k = 0; k < kTrials; ++k) {
+        const double snr_db = -19.0 - 0.25 * (k % 4);
+        const double s = std::sqrt(0.045 / (std::pow(10.0, snr_db / 10.0) * 2500.0 / 24000.0));
+        auto slot = synth_ft8(msg, 2254, 48000, 0.3, 0.5); add_noise(slot, s, 100 + uint32_t(k)); slot.resize(size_t(48000 * 14.5));
+        for (int f = 0; f < 2; ++f) {
+            Ft8Options o; o.my_call = "M0OML"; o.full_before_tx = f == 1; Ft8Decoder d(o); std::string out;
+            for (size_t i = 0; i < slot.size(); i += 4800) d.process(slot.data() + i, std::min<size_t>(4800, slot.size() - i), out);
+            d.peek(out); if (has(out, msg)) ++(f ? full : quick);
+        }
+    }
+    std::printf("  weak answer before our over, no focus: quick %d/%d, with the full decode %d/%d\n", quick, kTrials, full, kTrials);
+    CHECK(full >= quick); CHECK(full >= kTrials - 1);
 }

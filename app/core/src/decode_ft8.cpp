@@ -11,8 +11,11 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <exception>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include "fireside/slot_clock.h"
 #include "fireside/decode.h"
 #include "fireside/dsp.h"
@@ -364,28 +367,37 @@ Waveform make_waveform(const uint8_t* tones, bool ft4, double f0) {
 // Non-coherent fit: sum over symbols of |sum of x * conj(ref)|^2 with the reference started at sample `at` and shifted by df Hz. Per-symbol
 // magnitudes make it tolerant of fading and of a little frequency error; the peak is sharp enough in time to place the waveform to a few samples.
 double fit_score(const float* x, long n, const Waveform& w, long at, double df) {
-    double total = 0; const double wr = std::cos(-2 * M_PI * df / kRate), wi = std::sin(-2 * M_PI * df / kRate); double rr = 1, ri = 0;
+    // The df rotation restarts each symbol (|sum|^2 per symbol does not depend on a symbol's start phase): a per-sample table instead of a
+    // running product, so the inner loop has no carried dependency and vectorises (2026-12-10: 65 % of the full decode was here).
+    thread_local std::vector<double> rr, ri; thread_local double rdf = 1e9; thread_local int rnsp = 0;
+    if (df != rdf || w.nsp != rnsp) { rr.resize(size_t(w.nsp)); ri.resize(size_t(w.nsp)); for (int j = 0; j < w.nsp; ++j) { const double a = -2 * M_PI * df * j / kRate; rr[size_t(j)] = std::cos(a); ri[size_t(j)] = std::sin(a); } rdf = df; rnsp = w.nsp; }
+    double total = 0; const double* pr = rr.data(); const double* pi = ri.data();
     for (int sy = 0; sy < w.nsym; ++sy) {
+        const long k0 = long(sy) * w.nsp; const int j0 = int(std::clamp<long>(-(at + k0), 0, w.nsp)), j1 = int(std::clamp<long>(n - (at + k0), 0, w.nsp));
+        const long b = at + k0; const float* wc = w.c.data() + k0; const float* ws = w.s.data() + k0;
         double ar = 0, ai = 0;
-        for (int j = 0; j < w.nsp; ++j) {
-            const long k = long(sy) * w.nsp + j, i = at + k;
-            if (i >= 0 && i < n) { const double cr = w.c[size_t(k)] * rr + w.s[size_t(k)] * ri, ci = w.s[size_t(k)] * rr - w.c[size_t(k)] * ri;   // ref * e^{-j 2 pi df t}
-                                   ar += x[i] * cr; ai -= x[i] * ci; }
-            const double t = rr * wr - ri * wi; ri = rr * wi + ri * wr; rr = t;
-        }
+        for (int j = j0; j < j1; ++j) { const double xv = x[b + j], cr = wc[j] * pr[j] + ws[j] * pi[j], ci = ws[j] * pr[j] - wc[j] * pi[j]; ar += xv * cr; ai -= xv * ci; }
         total += ar * ar + ai * ai;
     }
     return total;
 }
 struct Fit { long at = 0; double df = 0; };
-Fit refine(const float* x, long n, const Waveform& w, double t_guess_s) {
+template <class F> void parallel_for(int n, F&& f);
+Fit refine(const float* x, long n, const Waveform& w, double t_guess_s, bool threads = false) {
     Fit best; double bs = -1; const long g = long(std::lround(t_guess_s * kRate));
-    auto tryp = [&](long at, double df) { const double v = fit_score(x, n, w, at, df); if (v > bs) { bs = v; best = {at, df}; } };
-    for (long d = -4200; d <= 4200; d += 240) tryp(g + d, 0.0);                                       // +-0.35 s in 20 ms steps
-    const long a1 = best.at; for (double df = -2.0; df <= 2.0001; df += 0.25) tryp(a1, df);
-    const double d1 = best.df; for (long d = -240; d <= 240; d += 24) tryp(a1 + d, d1);               // +-20 ms in 2 ms
-    const long a2 = best.at; for (double df = d1 - 0.25; df <= d1 + 0.2501; df += 0.05) tryp(a2, df);
-    const double d2 = best.df; for (long d = -24; d <= 24; d += 4) tryp(a2 + d, d2);
+    std::vector<Fit> tries; std::vector<double> sc;
+    auto stage = [&] {                                                                                 // each stage's tries are scored (in parallel if asked), then taken in
+        sc.assign(tries.size(), 0.0);                                                                  // order: the same best as scoring them one by one
+        if (threads) parallel_for(int(tries.size()), [&](int k) { sc[size_t(k)] = fit_score(x, n, w, tries[size_t(k)].at, tries[size_t(k)].df); });
+        else for (size_t k = 0; k < tries.size(); ++k) sc[k] = fit_score(x, n, w, tries[k].at, tries[k].df);
+        for (size_t k = 0; k < tries.size(); ++k) if (sc[k] > bs) { bs = sc[k]; best = tries[k]; }
+        tries.clear();
+    };
+    for (long d = -4200; d <= 4200; d += 240) tries.push_back({g + d, 0.0}); stage();                // +-0.35 s in 20 ms steps
+    const long a1 = best.at; for (double df = -2.0; df <= 2.0001; df += 0.25) tries.push_back({a1, df}); stage();
+    const double d1 = best.df; for (long d = -240; d <= 240; d += 24) tries.push_back({a1 + d, d1}); stage();   // +-20 ms in 2 ms
+    const long a2 = best.at; for (double df = d1 - 0.25; df <= d1 + 0.2501; df += 0.05) tries.push_back({a2, df}); stage();
+    const double d2 = best.df; for (long d = -24; d <= 24; d += 4) tries.push_back({a2 + d, d2}); stage();
     return best;
 }
 // Subtracts the fitted signal: complex envelope = low-pass(x * conj(ref)) (two cascaded boxcars, edge-normalised), then x -= 2 Re(env * ref).
@@ -408,6 +420,27 @@ void subtract(float* x, long n, const Waveform& w, const Fit& f) {
         x[i] -= float(2.0 * (er * cr[size_t(k)] - ei * ci[size_t(k)]));
     }
 }
+
+// Threads for the full decode (2026-12-10): the candidates of a pass are independent until their text is unpacked, so their LDPC / OSD / deep stage
+// run on several threads; everything order-dependent (FT4's once-per-frequency deep rule, duplicates, the hash table, the message cap) stays in
+// candidate order on the calling thread, so the result is the same as with one thread. FT8_THREADS=n overrides (1 = as before).
+int decode_threads() {
+    static const int n = [] { if (const char* e = std::getenv("FT8_THREADS")) return std::max(1, std::atoi(e));
+                              const unsigned h = std::thread::hardware_concurrency(); return int(std::clamp(h > 2 ? h - 2 : 1u, 1u, 8u)); }();
+    return n;
+}
+template <class F> void parallel_for(int n, F&& f) {
+    const int t = std::min(n, decode_threads());
+    if (t <= 1) { for (int i = 0; i < n; ++i) f(i); return; }
+    std::atomic<int> next{0}; std::exception_ptr err; std::mutex em;
+    auto work = [&] { for (int i; (i = next++) < n;) { try { f(i); } catch (...) { std::lock_guard<std::mutex> l(em); if (!err) err = std::current_exception(); } } };
+    std::vector<std::thread> th; th.reserve(size_t(t - 1)); for (int k = 1; k < t; ++k) th.emplace_back(work);
+    work(); for (auto& x : th) x.join();
+    if (err) std::rethrow_exception(err);
+}
+// One candidate's decoding work, done ahead (in parallel) and taken in candidate order.
+struct Tried { bool ok = false, fallback = false, deep = false; ftx_message_t msg{}; int ap_type = 0; double deep_f0 = -1, deep_t = 0; int hard = 0, stage = 0, nsync = 0; float dmin = 0; bool osd = false;
+               void keep_fb() { hard = g_fb_hard; dmin = g_fb_dmin; osd = g_fb_osd; stage = g_fb_stage; nsync = g_fb_nsync; } };
 
 std::vector<Ft8Message> decode_slot_with(const float* audio, size_t n, HashTable& tab, const std::string& label, bool ft4, const std::string& my_call, bool quick = false,
                                          const std::vector<double>& focus = {}) {   // focus: in a quick pass, the deep stage still runs within kFocusHz of these audio frequencies (stations calling us)   // quick: one pass, no deep stage (the strong messages, fast)
@@ -437,11 +470,37 @@ std::vector<Ft8Message> decode_slot_with(const float* audio, size_t n, HashTable
         struct New { uint8_t tones[FT4_NN]; double f0, t_s; bool deep = false; };
         std::unique_ptr<demod::SlotSpectrum> spec;                                                // the slot's FFT for the deep stage, made when first needed                 // FT4_NN (105) > FT8_NN (79): room for either
         std::vector<New> fresh; std::vector<double> deep_f;                                      // frequencies the FT4 deep stage has searched this pass
+        const bool ahead = !quick && decode_threads() > 1;                                       // the full decode: candidates decoded in parallel first (the quick pass: as it was)
+        std::vector<Tried> tried_ahead; if (ahead) tried_ahead.resize(size_t(nc));
+        if (ahead) {
+            auto fc_of = [&](const ftx_candidate_t* c) { return (mon.min_bin + c->freq_offset + double(c->freq_sub) / mon.wf.freq_osr) / mon.symbol_period; };
+            parallel_for(nc, [&](int i) {                                                        // A: LDPC, then the OSD fallback
+                Tried& t = tried_ahead[size_t(i)]; const ftx_candidate_t* c = &cands[size_t(i)]; ftx_decode_status_t st;
+                if (ftx_decode_candidate(&mon.wf, c, kLdpcIter, &t.msg, &st)) { t.ok = true; return; }
+                if (kOsdSums != 0 && decode_fallback(&mon.wf, c, ft4, &t.msg)) { t.ok = t.fallback = true; } t.keep_fb(); });
+            std::vector<int> want;                                                               // which failures get the deep stage: decided in candidate order (FT4: once per frequency)
+            for (int i = 0; i < nc; ++i) {
+                if (tried_ahead[size_t(i)].ok || !kDeep || (ft4 && no_deep4)) continue;
+                const double fc = fc_of(&cands[size_t(i)]);
+                if (ft4) { if (std::any_of(deep_f.begin(), deep_f.end(), [&](double f) { return std::fabs(f - fc) < 2.0; })) continue; deep_f.push_back(fc); }
+                want.push_back(i);
+            }
+            if (!want.empty()) spec = std::make_unique<demod::SlotSpectrum>(resid.data(), resid.size(), ft4);
+            parallel_for(int(want.size()), [&](int k) {                                         // B: the deep stage
+                const int i = want[size_t(k)]; Tried& t = tried_ahead[size_t(i)]; const ftx_candidate_t* c = &cands[size_t(i)];
+                const double ts = (c->time_offset + double(c->time_sub) / mon.wf.time_osr) * mon.symbol_period;
+                if (decode_deep(*spec, fc_of(c), ts, ap, &t.msg, &t.ap_type, ft4, &t.deep_f0, &t.deep_t)) t.ok = t.fallback = t.deep = true; t.keep_fb(); });
+        }
         for (int i = 0; i < nc && int(decoded.size()) < kMaxMsgs; ++i) {
             const ftx_candidate_t* c = &cands[size_t(i)]; ftx_message_t msg; ftx_decode_status_t st; bool fallback = false; int ap_type = 0; double deep_f0 = -1, deep_t = 0;
             const bool synth = i >= nc0;                                                             // a targeted candidate: the deep stage only, unless that frequency already decoded
             if (synth && std::any_of(got_f.begin(), got_f.end(), [&](double f) { return std::fabs(f - synth_f[size_t(i - nc0)]) < kFocusHz; })) continue;
-            if (synth || !ftx_decode_candidate(&mon.wf, c, kLdpcIter, &msg, &st)) {
+            if (ahead) {                                                                             // decoded above: take its result in order
+                const Tried& t = tried_ahead[size_t(i)]; if (!t.ok) continue;
+                msg = t.msg; fallback = t.fallback; ap_type = t.ap_type; deep_f0 = t.deep_f0; deep_t = t.deep_t;
+                g_fb_hard = t.hard; g_fb_dmin = t.dmin; g_fb_osd = t.osd; g_fb_stage = t.stage; g_fb_nsync = t.nsync;   // what the checks below read
+            }
+            else if (synth || !ftx_decode_candidate(&mon.wf, c, kLdpcIter, &msg, &st)) {
                 bool got = !synth && kOsdSums != 0 && decode_fallback(&mon.wf, c, ft4, &msg);
                 const double fc = (mon.min_bin + c->freq_offset + double(c->freq_sub) / mon.wf.freq_osr) / mon.symbol_period;
                 const bool tried = ft4 && std::any_of(deep_f.begin(), deep_f.end(), [&](double f) { return std::fabs(f - fc) < 2.0; });   // FT4 searches all times: once per frequency is enough
@@ -510,7 +569,7 @@ std::vector<Ft8Message> decode_slot_with(const float* audio, size_t n, HashTable
         }
         for (size_t k = 0; k < fresh.size(); ++k) {                                                        // fit each new signal, report its true start, subtract it
             const Waveform w = make_waveform(fresh[k].tones, ft4, fresh[k].f0);
-            const Fit f = refine(resid.data(), long(resid.size()), w, fresh[k].t_s);
+            const Fit f = refine(resid.data(), long(resid.size()), w, fresh[k].t_s, decode_threads() > 1);
             if (dbg_drop && std::getenv("FT8_DEBUG_FIT")) std::fprintf(stderr, "FIT %s from=%s t_in=%.3f fitted=%.3f diff=%+.3f f=%.1f\n", label.c_str(), fresh[k].deep ? "deep" : "cand", fresh[k].t_s, double(f.at) / kRate, double(f.at) / kRate - fresh[k].t_s, fresh[k].f0);
             out[first + k].dt = double(f.at) / kRate - 0.5;                                                // WSJT-X convention: seconds after slot start + 0.5 s
             out[first + k].freq = fresh[k].f0 + f.df;
@@ -556,7 +615,7 @@ constexpr double kRetimeS = 0.02;            // a slot boundary more than this o
 struct Ft8Decoder::Impl {
     Ft8Options o; std::unique_ptr<fireside::dsp::RationalResampler> rs;
     std::vector<float> slot; size_t fill = 0; long skip = -1; bool started = false; long slot_index = 0; double t0_utc = 0;   // skip: 12 kHz samples to discard until the first slot boundary
-    std::vector<std::string> peeked; long peeked_slot = -1; HashTable tab; std::thread job; std::atomic<bool> running{false}; std::atomic<double> last_decode_s{0}, last_quick_s{0}; std::vector<double> focus; std::mutex fm; std::vector<double> get_focus() { std::lock_guard<std::mutex> l(fm); return focus; } std::mutex m; std::vector<Ft8Message> results; std::string last; size_t decoded_total = 0; std::vector<fireside::dsp::cf> tmp_in, tmp_out;
+    std::vector<std::string> peeked; long peeked_slot = -1; HashTable tab; std::thread job; std::atomic<bool> running{false}; std::atomic<double> last_decode_s{0}, last_quick_s{0}; std::atomic<bool> last_peek_full{false}; std::vector<double> focus; std::mutex fm; std::vector<double> get_focus() { std::lock_guard<std::mutex> l(fm); return focus; } std::mutex m; std::vector<Ft8Message> results; std::string last; size_t decoded_total = 0; std::vector<fireside::dsp::cf> tmp_in, tmp_out;
     SlotClock clk; uint64_t in_n = 0, out_n = 0;                                            // live audio: when it was heard (slot_clock.h)
     double slot_s() const { return o.ft4 ? double(FT4_SLOT_TIME) : double(FT8_SLOT_TIME); }
     size_t slot_len() const { return size_t(slot_s() * kRate); }
@@ -633,11 +692,38 @@ void Ft8Decoder::peek(std::string& out) {
     const double sig_end = 0.5 + (p.o.ft4 ? 5.04 : 12.64) + 0.9;
     if (!(p.started && p.skip <= 0 && double(p.fill) / kRate >= sig_end) || p.peeked_slot == p.slot_index) return;   // once per slot
     std::vector<float> copy = p.slot; std::fill(copy.begin() + long(p.fill), copy.end(), 0.0f);
-    const auto t0 = std::chrono::steady_clock::now();
-    auto quick = decode_slot_with(copy.data(), copy.size(), p.tab, p.label_for(p.slot_index), p.o.ft4, p.o.my_call, true, p.get_focus());
-    p.last_quick_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const auto t0 = std::chrono::steady_clock::now(); const std::string label = p.label_for(p.slot_index);
+    // 2026-12-10: the full decode of the slot so far (threaded) runs alongside the quick one (on its own copy of the callsign table), and is used
+    // if it is done before the slot ends: weak replies and weak callers are then known before our over. If not, the quick result goes ahead as
+    // before (the over is never held up) and the slot's own full decode shows the rest afterwards.
+    struct Full { std::mutex m; std::condition_variable cv; bool done = false; std::vector<Ft8Message> r; };
+    std::shared_ptr<Full> full;
+    if (p.o.full_before_tx) {                                                                 // its own thread (more if decode_threads() allows); the deadline below means it never holds up our over
+        full = std::make_shared<Full>(); auto tab = std::make_shared<HashTable>(p.tab);
+        p.job = std::thread([full, tab, copy, label, ft4 = p.o.ft4, mc = p.o.my_call] {
+            std::vector<Ft8Message> r; try { r = decode_slot_with(copy.data(), copy.size(), *tab, label, ft4, mc); } catch (...) {}
+            { std::lock_guard<std::mutex> l(full->m); full->r = std::move(r); full->done = true; } full->cv.notify_all(); });
+    }
+    auto quick = decode_slot_with(copy.data(), copy.size(), p.tab, label, p.o.ft4, p.o.my_call, true, p.get_focus());
     p.peeked.clear(); p.peeked_slot = p.slot_index;
     for (auto& r : quick) { const std::string line = Ft8Decoder::format(r); out += line; p.last = line; ++p.decoded_total; p.peeked.push_back(r.text); }
+    p.last_peek_full = false;
+    if (full) {
+        std::unique_lock<std::mutex> l(full->m);
+        if (p.o.wall_clock) {                                                                    // until just before the slot ends (our over starts then)
+            double now; if (p.o.now) now = p.o.now(); else { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); now = double(ts.tv_sec) + double(ts.tv_nsec) * 1e-9; }
+            const double left = p.t0_utc + double(p.slot_index + 1) * p.slot_s() - 0.02 - now;
+            full->cv.wait_for(l, std::chrono::duration<double>(std::max(0.0, left)), [&] { return full->done; });
+        } else full->cv.wait(l, [&] { return full->done; });                                     // a recording: no deadline
+        if (full->done) {
+            p.last_peek_full = true;
+            for (auto& r : full->r) {
+                if (std::find(p.peeked.begin(), p.peeked.end(), r.text) != p.peeked.end()) continue;
+                const std::string line = Ft8Decoder::format(r); out += line; p.last = line; ++p.decoded_total; p.peeked.push_back(r.text);
+            }
+        }
+    }
+    p.last_quick_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 void Ft8Decoder::finish(std::string& out) {
     auto& p = *p_; p.join();
@@ -667,7 +753,7 @@ bool Ft8Decoder::busy() const { return p_->running.load(); }
 std::string Ft8Decoder::status() const {
     char b[128]; const double secs = double(p_->fill) / kRate;
     std::snprintf(b, sizeof b, p_->o.ft4 ? "FT4: slot %.1f/7.5 s, %zu message(s) decoded, last decode %.2f s" : "FT8: slot %.0f/15 s, %zu message(s) decoded, last decode %.2f s", secs, p_->decoded_total, p_->last_decode_s.load());
-    if (p_->last_quick_s.load() > 0) { const size_t k = std::strlen(b); std::snprintf(b + k, sizeof b - k, " (before TX %.2f s)", p_->last_quick_s.load()); }
+    if (p_->last_quick_s.load() > 0) { const size_t k = std::strlen(b); std::snprintf(b + k, sizeof b - k, " (before TX %.2f s, %s)", p_->last_quick_s.load(), p_->last_peek_full.load() ? "full" : "quick"); }
     return b;
 }
 

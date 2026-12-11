@@ -615,7 +615,7 @@ constexpr double kRetimeS = 0.02;            // a slot boundary more than this o
 struct Ft8Decoder::Impl {
     Ft8Options o; std::unique_ptr<fireside::dsp::RationalResampler> rs;
     std::vector<float> slot; size_t fill = 0; long skip = -1; bool started = false; long slot_index = 0; double t0_utc = 0;   // skip: 12 kHz samples to discard until the first slot boundary
-    std::vector<std::string> peeked; long peeked_slot = -1; HashTable tab; std::thread job; std::atomic<bool> running{false}; std::atomic<double> last_decode_s{0}, last_quick_s{0}; std::atomic<bool> last_peek_full{false}; std::vector<double> focus; std::mutex fm; std::vector<double> get_focus() { std::lock_guard<std::mutex> l(fm); return focus; } std::mutex m; std::vector<Ft8Message> results; std::string last; size_t decoded_total = 0; std::vector<fireside::dsp::cf> tmp_in, tmp_out;
+    std::vector<std::string> peeked; long peeked_slot = -1; HashTable tab; std::thread job; std::atomic<bool> running{false}; std::atomic<double> last_decode_s{0}, last_quick_s{0}, last_short_s{0}; std::atomic<bool> last_peek_full{false}; std::vector<double> focus; std::mutex fm; std::vector<double> get_focus() { std::lock_guard<std::mutex> l(fm); return focus; } std::mutex m; std::vector<Ft8Message> results; std::string last; size_t decoded_total = 0; std::vector<fireside::dsp::cf> tmp_in, tmp_out;
     SlotClock clk; uint64_t in_n = 0, out_n = 0;                                            // live audio: when it was heard (slot_clock.h)
     double slot_s() const { return o.ft4 ? double(FT4_SLOT_TIME) : double(FT8_SLOT_TIME); }
     size_t slot_len() const { return size_t(slot_s() * kRate); }
@@ -689,8 +689,10 @@ void Ft8Decoder::reset() { p_->reset_state(); }
 void Ft8Decoder::peek(std::string& out) {
     auto& p = *p_; p.join();
     { std::lock_guard<std::mutex> l(p.m); for (auto& r : p.results) { const std::string line = Ft8Decoder::format(r); out += line; p.last = line; ++p.decoded_total; } p.results.clear(); }
-    const double sig_end = 0.5 + (p.o.ft4 ? 5.04 : 12.64) + 0.9;
-    if (!(p.started && p.skip <= 0 && double(p.fill) / kRate >= sig_end) || p.peeked_slot == p.slot_index) return;   // once per slot
+    const double sig_end = 0.5 + (p.o.ft4 ? 5.04 : 12.64) + 0.5;        // signals up to 0.5 s late are complete (2026-12-11: was 0.9; the read before an over moved to 1.2 s before the slot)
+    if (!p.started || p.skip > 0 || p.peeked_slot == p.slot_index) return;   // once per slot
+    if (double(p.fill) / kRate < sig_end) { p.last_short_s = double(p.fill) / kRate; p.last_quick_s = 0; return; }   // too early: the over goes out on the last full decode
+    p.last_short_s = 0;
     std::vector<float> copy = p.slot; std::fill(copy.begin() + long(p.fill), copy.end(), 0.0f);
     const auto t0 = std::chrono::steady_clock::now(); const std::string label = p.label_for(p.slot_index);
     // 2026-12-10: the full decode of the slot so far (threaded) runs alongside the quick one (on its own copy of the callsign table), and is used
@@ -751,9 +753,10 @@ void Ft8Decoder::finish(std::string& out) {
 }
 bool Ft8Decoder::busy() const { return p_->running.load(); }
 std::string Ft8Decoder::status() const {
-    char b[128]; const double secs = double(p_->fill) / kRate;
+    char b[192]; const double secs = double(p_->fill) / kRate;
     std::snprintf(b, sizeof b, p_->o.ft4 ? "FT4: slot %.1f/7.5 s, %zu message(s) decoded, last decode %.2f s" : "FT8: slot %.0f/15 s, %zu message(s) decoded, last decode %.2f s", secs, p_->decoded_total, p_->last_decode_s.load());
     if (p_->last_quick_s.load() > 0) { const size_t k = std::strlen(b); std::snprintf(b + k, sizeof b - k, " (before TX %.2f s, %s)", p_->last_quick_s.load(), p_->last_peek_full.load() ? "full" : "quick"); }
+    if (p_->last_short_s.load() > 0) { const size_t k = std::strlen(b); std::snprintf(b + k, sizeof b - k, " (before TX skipped, %.2f s heard)", p_->last_short_s.load()); }
     return b;
 }
 

@@ -882,7 +882,7 @@ void TransmitCard::queueSend() {
     tx::TxPlan plan; try { plan = tx::plan_tx(now, mode, par, tx::default_start_offset_s(mode), 2.0, 1.0); } catch (const std::exception& e) { report(e.what()); return; }
     const QString when = QDateTime::fromMSecsSinceEpoch(qint64(plan.slot.start_utc * 1000), Qt::UTC).toString("HH:mm:ss");
     ft_pending_ = prep;
-    const double start_in = plan.skip_s > 0 ? 0.0 : std::max(0.0, plan.slot.start_utc - 0.8 - now);   // receive pauses ~0.8 s before the slot
+    const double start_in = plan.skip_s > 0 ? 0.0 : std::max(0.0, plan.slot.start_utc - 1.2 - now);   // receive pauses ~1.2 s before the slot: the full decode gets ~0.7 s before keying (2026-12-11, was 0.8)
     ft_timer_->start(int(start_in * 1000)); report(QString("%1 \"%2\" queued for %3 UTC, %4 slot, %5 Hz, %6 W%7 (Stop cancels).").arg(ft4 ? "FT4" : "FT8", text, when).arg(par == tx::Parity::Even ? "even" : "odd")
            .arg(ft_hz_->value()).arg(ft_w_->value()).arg(ft_repeat_->isChecked() ? ", attended CQ" : "")); updateButtons();
 }

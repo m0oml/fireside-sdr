@@ -710,9 +710,9 @@ void Ft8Decoder::peek(std::string& out) {
     p.last_peek_full = false;
     if (full) {
         std::unique_lock<std::mutex> l(full->m);
-        if (p.o.wall_clock) {                                                                    // until just before the slot ends (our over starts then)
+        if (p.o.wall_clock) {                                                                    // until 0.5 s before the slot ends: keying the over takes 0.3-0.5 s after this
             double now; if (p.o.now) now = p.o.now(); else { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); now = double(ts.tv_sec) + double(ts.tv_nsec) * 1e-9; }
-            const double left = p.t0_utc + double(p.slot_index + 1) * p.slot_s() - 0.02 - now;
+            const double left = p.t0_utc + double(p.slot_index + 1) * p.slot_s() - 0.5 - now;
             full->cv.wait_for(l, std::chrono::duration<double>(std::max(0.0, left)), [&] { return full->done; });
         } else full->cv.wait(l, [&] { return full->done; });                                     // a recording: no deadline
         if (full->done) {

@@ -12,6 +12,9 @@
 #include <ctime>
 #include <memory>
 #include <exception>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -425,8 +428,13 @@ void subtract(float* x, long n, const Waveform& w, const Fit& f) {
 // run on several threads; everything order-dependent (FT4's once-per-frequency deep rule, duplicates, the hash table, the message cap) stays in
 // candidate order on the calling thread, so the result is the same as with one thread. FT8_THREADS=n overrides (1 = as before).
 int decode_threads() {
+    // all the CPUs this process may use, less 2 for the stream reader and the waterfall (2026-12-12: was at most 8); FT8_THREADS overrides
     static const int n = [] { if (const char* e = std::getenv("FT8_THREADS")) return std::max(1, std::atoi(e));
-                              const unsigned h = std::thread::hardware_concurrency(); return int(std::clamp(h > 2 ? h - 2 : 1u, 1u, 8u)); }();
+                              int h = int(std::thread::hardware_concurrency());
+#ifdef __linux__
+                              cpu_set_t cs; if (sched_getaffinity(0, sizeof cs, &cs) == 0 && CPU_COUNT(&cs) > 0) h = CPU_COUNT(&cs);   // a container or taskset may allow fewer
+#endif
+                              return std::clamp(h - 2, 1, 32); }();
     return n;
 }
 template <class F> void parallel_for(int n, F&& f) {

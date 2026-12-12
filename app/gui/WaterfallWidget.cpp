@@ -54,5 +54,6 @@ void WaterfallWidget::paintEvent(QPaintEvent*) {
         const int x0 = xOf(pb_lo_), x1 = xOf(pb_hi_); p.fillRect(QRect(QPoint(std::min(x0, x1), 0), QPoint(std::max(x0, x1), height())), QColor(80, 120, 200, 40));
         p.setPen(QPen(QColor(120, 170, 255, 150), 1)); p.drawLine(x0, 0, x0, height()); p.drawLine(x1, 0, x1, height());
         const int tx = xOf(0.0); p.setPen(QPen(QColor(255, 80, 60, 235), 2)); p.drawLine(tx, 0, tx, height());
+        for (double mk : dec_marks_) { const int mx = xOf(mk); p.setPen(QPen(QColor(255, 210, 60, 200), 1, Qt::DashLine)); p.drawLine(mx, 0, mx, height()); }   // where the text decoder listens
     }
 }

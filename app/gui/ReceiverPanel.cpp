@@ -167,7 +167,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
       dec_text_->viewport()->installEventFilter(this); qso_text_->viewport()->installEventFilter(this);
       dec_text_->viewport()->setCursor(Qt::ArrowCursor); qso_text_->viewport()->setCursor(Qt::ArrowCursor);   // a pointer, not a text cursor (user 2026-11-27)
       connect(dec_mode_, &QComboBox::activated, this, [this](int i) { setDecoderIndex(i); });
-      connect(dec_tone_, &QSpinBox::editingFinished, this, [this] { rebuildDecoder(); applySettings(); });
+      connect(dec_tone_, &QSpinBox::editingFinished, this, [this] { if (decoderIndex() == 3 && std::abs(dec_tone_->value() - rtty_mark_->load()) >= 2) rtty_pin_ = dec_tone_->value(); rebuildDecoder(); applySettings(); updateDecoderMarks(); });   // RTTY: a typed mark is a pick
       connect(clear, &QPushButton::clicked, this, [this] { clearDecoded(); }); }
 
     // ---- control deck
@@ -194,7 +194,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
         g->addWidget(ft8_btn_, 0, 0); g->addWidget(ft4_btn_, 0, 1); g->addWidget(psk_btn_, 1, 0); g->addWidget(rtty_btn_, 1, 1); g->addWidget(wspr_btn_, 2, 0); mode_pages_->addWidget(pg); }
       connect(wspr_btn_, &QPushButton::clicked, this, [this] { selectWspr(); });
       connect(ft8_btn_, &QPushButton::clicked, this, [this] { selectFt(false); }); connect(ft4_btn_, &QPushButton::clicked, this, [this] { selectFt(true); });
-      connect(psk_btn_, &QPushButton::clicked, this, [this] { setDecoderIndex(2); }); connect(rtty_btn_, &QPushButton::clicked, this, [this] { setDecoderIndex(3); });
+      connect(psk_btn_, &QPushButton::clicked, this, [this] { setDecoderIndex(2); }); connect(rtty_btn_, &QPushButton::clicked, this, [this] { rtty_pin_ = 0; setDecoderIndex(3); });   // RTTY button: look anywhere again
       filter_row_ = new QHBoxLayout; filter_row_->setSpacing(6); filters_ = group(this, true); rebuildFilterButtons();
       auto* col = new QVBoxLayout; col->setSpacing(8); col->addWidget(mode_pages_); auto* fl = new QLabel("Passband width"); fl->setObjectName("muted"); filter_col->addWidget(fl); filter_col->addLayout(filter_row_);
       { auto* cr = new QHBoxLayout; cr->setSpacing(6); cut_lo_label_ = new QLabel("Low"); cut_hi_label_ = new QLabel("High"); cut_lo_label_->setObjectName("muted"); cut_hi_label_->setObjectName("muted");
@@ -306,7 +306,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
     ui_ = new QTimer(this); ui_->setInterval(30); connect(ui_, &QTimer::timeout, this, &ReceiverPanel::refresh);
     connect(play_, &QPushButton::toggled, this, [this](bool on) { setPlaying(on); });
     connect(bands_, &QButtonGroup::idClicked, this, [this](int i) { recallBand(i); });
-    connect(modes_, &QButtonGroup::idToggled, this, [this](int, bool on) { if (!on) return; filter_width_ = dsp::default_filter_width(static_cast<dsp::Mode>(modeIndex())); if (modeIndex() == 4 && fm_dev_ && fm_dev_->currentIndex() == 0) filter_width_ = 12000; filter_low_ = 150; rebuildFilterButtons(); syncGroup(); settingsChanged(); emit modeChanged(modeIndex()); });
+    connect(modes_, &QButtonGroup::idToggled, this, [this](int, bool on) { if (!on) return; filter_width_ = dsp::default_filter_width(static_cast<dsp::Mode>(modeIndex())); if (modeIndex() == 4 && fm_dev_ && fm_dev_->currentIndex() == 0) filter_width_ = 12000; filter_low_ = 150; rebuildFilterButtons(); syncGroup(); settingsChanged(); if (decoderIndex() == 3) { rtty_pin_ = 0; rebuildDecoder(); } updateDecoderMarks(); emit modeChanged(modeIndex()); });   // RTTY: USB / LSB swap which tone is the mark
     connect(grp_mode_, &QButtonGroup::idClicked, this, [this](int g) { chooseGroup(g); });
     connect(cut_lo_, &QSpinBox::editingFinished, this, [this] { cutsEdited(); }); connect(cut_hi_, &QSpinBox::editingFinished, this, [this] { cutsEdited(); });
     connect(shape_box_, &QComboBox::activated, this, [this](int i) { setFilterShape(i); });
@@ -342,7 +342,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
             if (!first) { clearDecoded(); clearQso(); }                               // another band: the decodes and the QSO pane start empty (user 2026-11-27)
             if (!first && !restoring_ && !recalling_) applyAutoSideband();
         }
-        noteBand(); heard_ftx_.clear(); emit dialChanged(hz); });   // stations heard on another dial are not where they are now
+        noteBand(); heard_ftx_.clear(); if (rtty_pin_ > 0 && decoderIndex() == 3) { rtty_pin_ = 0; rebuildDecoder(); } updateDecoderMarks(); emit dialChanged(hz); });   // a picked RTTY tone means nothing on another dial: look again   // stations heard on another dial are not where they are now
     connect(bandplan_, &QCheckBox::toggled, this, [this](bool on) { spectrum_->setBandPlan(on); });
     connect(avg_, &QComboBox::currentIndexChanged, this, [this](int i) { static const float a[] = {1.f, 0.5f, 0.3f, 0.15f}; spectrum_->setAveraging(a[std::clamp(i, 0, 3)]); });
     spectrum_->setAveraging(0.5f);
@@ -366,12 +366,12 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
     connect(palette_, &QComboBox::currentIndexChanged, this, [this](int i) { waterfall_->setPalette(static_cast<display::Palette>(i)); });
     connect(floor_, &QSlider::valueChanged, this, [this](int v) { waterfall_->setFloorOffsetDb(float(v)); });
     connect(spectrum_, &SpectrumWidget::wheelSteps, this, [this](int n) { stepDial(n); });                   // mouse wheel over the spectrum or waterfall tunes by the step
-    connect(waterfall_, &WaterfallWidget::clickedAt, this, [this](double f) { setDialHz(std::round((dialHz() + (f - 0.5) * spectrum_->spanHz()) / 10.0) * 10.0); });   // click-to-tune on the waterfall: where you click (to 10 Hz), as on the spectrum
+    connect(waterfall_, &WaterfallWidget::clickedAt, this, [this](double f) { clickOffset((f - 0.5) * spectrum_->spanHz()); });   // click-to-tune on the waterfall (or pick a signal for the text decoder), as on the spectrum
     connect(waterfall_, &WaterfallWidget::wheelSteps, this, [this](int n) { stepDial(n); });
     connect(out_target_, &QComboBox::activated, this, [this](int) { outputControlsChanged(); });
     connect(out_pair_, &QComboBox::activated, this, [this](int) { outputControlsChanged(); });
     connect(loop_, &QCheckBox::toggled, this, [this](bool on) { engine_.with_source([on](IqSource* s) { if (s) s->set_loop(on); }); });
-    connect(spectrum_, &SpectrumWidget::offsetClicked, this, [this](double off) { setDialHz(std::round((dialHz() + off) / 10.0) * 10.0); });   // click-to-tune: where you click (to 10 Hz); the step is for the knob / wheel / buttons
+    connect(spectrum_, &SpectrumWidget::offsetClicked, this, [this](double off) { clickOffset(off); });   // click-to-tune: where you click (to 10 Hz); the step is for the knob / wheel / buttons
     spectrum_->setDial(freq_->hz()); bands_->button(3)->setChecked(true);
     ui_->start();
     auto sc = [this](const QKeySequence& k, std::function<void()> f) { auto* s = new QShortcut(k, this); s->setContext(Qt::WindowShortcut); connect(s, &QShortcut::activated, this, std::move(f)); };
@@ -444,6 +444,25 @@ void ReceiverPanel::lockIfOffset(bool locked) { if (locked) if_->setCurrentIndex
 void ReceiverPanel::setMuted(bool m) { mute_->setChecked(m); }
 double ReceiverPanel::dialHz() const { return freq_->hz(); }
 void ReceiverPanel::setDialHz(double hz) { freq_->setHz(hz); }                  // valueChanged -> axis, band highlight, dialChanged
+// 2026-12-12 (user): with CW / PSK31 / RTTY decoding in USB or LSB, a click on a signal inside the audio passband puts the decoder on it (the radio
+// stays where it is); anywhere else a click tunes, as always. RTTY: the decoder finds the tone pair near the click.
+void ReceiverPanel::clickOffset(double off) {
+    const int d = decoderIndex(), m = modeIndex();
+    if ((d == 1 || d == 2 || d == 3) && (m == 0 || m == 1)) { const double a = rfToAudio(off); if (a >= 150 && a <= 3000) { pickDecoderTone(a); return; } }
+    setDialHz(std::round((dialHz() + off) / 10.0) * 10.0);
+}
+void ReceiverPanel::pickDecoderTone(double a) {
+    if (decoderIndex() == 3) rtty_pin_ = a; else { QSignalBlocker b(dec_tone_); dec_tone_->setValue(int(std::lround(a))); }
+    rebuildDecoder(); applySettings(); updateDecoderMarks();
+}
+void ReceiverPanel::updateDecoderMarks() {                    // where the text decoder listens, drawn on the spectrum and the waterfall
+    std::vector<double> rf; const int d = decoderIndex(), m = modeIndex();
+    if ((m == 0 || m == 1) && (d == 1 || d == 2 || d == 3)) {
+        if (d == 3) { const double mk = rtty_mark_->load(); if (mk > 0) { rf.push_back(audioToRf(mk)); rf.push_back(audioToRf(m == 1 ? mk + 170 : mk - 170)); } }
+        else rf.push_back(audioToRf(dec_tone_->value()));
+    }
+    spectrum_->setDecoderMarks(rf); waterfall_->setDecoderMarks(rf);
+}
 
 RxOptions ReceiverPanel::options() const {
     RxOptions o; o.threaded = threaded_;
@@ -659,7 +678,8 @@ void ReceiverPanel::refresh() {
     if (!st.error.empty() && st.live && direct_rate_ > 0 && !restart_pending_) restartDirect(QString::fromStdString(st.error));   // the direct stream died: bring it back
     wspr_dial_->store(dialHz() / 1e6);                                          // the WSPR decoder reads it when a slot is decoded (the frequencies it reports)
     { std::string t; if (engine_.take_text(t) > 0) addDecodedText(QString::fromStdString(t));
-      if (decoderIndex() != 0) dec_status_->setText(st.decoder.empty() ? "Waiting for a signal..." : QString::fromStdString(st.decoder)); }
+      if (decoderIndex() != 0) dec_status_->setText(st.decoder.empty() ? "Waiting for a signal..." : QString::fromStdString(st.decoder));
+      if (decoderIndex() == 3) { const double m = rtty_mark_->load(); if (m > 0 && !dec_tone_->hasFocus() && std::abs(m - dec_tone_->value()) >= 1) { QSignalBlocker b(dec_tone_); dec_tone_->setValue(int(std::lround(m))); } updateDecoderMarks(); } }   // the box shows the mark auto-find chose
     meter_->setLevel(st.signal_dbfs <= -199 ? -120 : st.signal_dbfs);
     const double off = meterOffsetDb(); meter_->setOffsetDb(off); const bool cal = meterCalibrated();
     meter_text_->setText(st.signal_dbfs <= -199 ? "no signal" : QString("%1   %2 dBm %5   %3 dBFS   peak line %4 dBFS").arg(SMeter::sText(st.signal_dbfs + off), 0).arg(st.signal_dbfs + off, 0, 'f', 0).arg(st.signal_dbfs, 0, 'f', 1).arg(st.peak_db, 0, 'f', 1)
@@ -951,7 +971,8 @@ void ReceiverPanel::rebuildDecoder() {
     switch (decoderIndex()) {
         case 1: { decode::CwOptions o; o.pitch_hz = dec_tone_->value(); engine_.set_decoder(std::make_unique<decode::CwDecoder>(o)); break; }
         case 2: { decode::PskOptions o; o.center_hz = dec_tone_->value(); engine_.set_decoder(std::make_unique<decode::Psk31Decoder>(o)); break; }
-        case 3: { decode::RttyOptions o; o.mark_hz = dec_tone_->value(); engine_.set_decoder(std::make_unique<decode::RttyDecoder>(o)); break; }
+        case 3: { decode::RttyOptions o; o.mark_hz = dec_tone_->value(); o.reverse = modeIndex() == 1; o.auto_find = true; o.pin_hz = rtty_pin_; rtty_mark_->store(0); o.mark_out = rtty_mark_;   // LSB: the mark is the lower audio tone
+                  engine_.set_decoder(std::make_unique<decode::RttyDecoder>(o)); break; }
         case 4: { if (!engine_.status().live) engine_.with_source([](IqSource* s) { if (s) s->rewind(); });   // a recording is taken to start on a slot boundary, so start it from the top
                   decode::Ft8Options o; o.wall_clock = engine_.status().live; o.my_call = myCall().toStdString(); { QPointer<ReceiverPanel> me(this); o.late_lines = [me](const std::string& t) { const QString q = QString::fromStdString(t); QMetaObject::invokeMethod(qApp, [me, q] { if (me) me->addDecodedText(q); }, Qt::QueuedConnection); }; } /* a cut-short slot's weak decodes, later */ engine_.set_decoder(std::make_unique<decode::Ft8Decoder>(o)); break; }   // live audio follows UTC slots; a file is taken to start at a slot boundary
         case 5: { if (!engine_.status().live) engine_.with_source([](IqSource* s) { if (s) s->rewind(); });
@@ -967,6 +988,7 @@ void ReceiverPanel::rebuildDecoder() {
         default: engine_.set_decoder(nullptr);
     }
     pushFocus();                                                                          // a new decoder: tell it where the stations calling us are
+    updateDecoderMarks();
 }
 void ReceiverPanel::noteFocus(const QString& call, const QString& line) {     // a station calling us: its audio frequency (the decoder line's 4th field)
     const QStringList f = line.split(' ', Qt::SkipEmptyParts); if (f.size() < 4 || call.isEmpty()) return;

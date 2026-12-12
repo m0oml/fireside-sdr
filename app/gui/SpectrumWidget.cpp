@@ -103,6 +103,7 @@ void SpectrumWidget::paintEvent(QPaintEvent*) {
     p.fillRect(QRect(QPoint(std::min(x0, x1), top), QPoint(std::max(x0, x1), top + ph)), QColor(80, 120, 200, 45));
     p.setPen(QPen(QColor(120, 170, 255, 190), 2)); p.drawLine(x0, top, x0, top + ph); p.drawLine(x1, top, x1, top + ph);          // draggable edges
     for (int xe : {x0, x1}) { p.setPen(Qt::NoPen); p.setBrush(QColor(120, 170, 255, 230)); const QPoint tri[3] = {{xe - 5, top + ph}, {xe + 5, top + ph}, {xe, top + ph - 9}}; p.drawPolygon(tri, 3); p.setBrush(Qt::NoBrush); }   // drag handles (edges are only grabbed here); the brush must not leak into the plot border
+    for (double mk : dec_marks_) { const int mx = xOf(mk, left, pw); p.setPen(QPen(QColor(255, 210, 60, 210), 1)); p.drawLine(mx, top, mx, top + ph); }   // where the text decoder listens
     for (size_t i = 0; i < notches_.size(); ++i) {                                                                               // manual notches
         const int nx = xOf(notches_[i], left, pw); p.setPen(QPen(QColor(255, 90, 90, 220), 1, Qt::DashLine)); p.drawLine(nx, top, nx, top + ph);
         p.fillRect(QRect(nx - 6, top, 12, 12), QColor(255, 90, 90)); p.setPen(QColor(20, 20, 20)); p.drawText(QRect(nx - 6, top, 12, 12), Qt::AlignCenter, "N");

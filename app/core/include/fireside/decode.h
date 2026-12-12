@@ -4,6 +4,7 @@
 #include <functional>
 #include <complex>
 #include <cstdint>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -77,7 +78,10 @@ private:
 const char* varicode_for(unsigned char c);                    // "1011" for 'a', nullptr for >= 128
 
 // ---------------------------------------------------------------- RTTY (ITA2 / Baudot, async 5N1.5)
-struct RttyOptions { double sample_rate = 48000, mark_hz = 2125, shift_hz = 170, baud = 45.45; bool reverse = false, usos = true; double min_ratio = 3.0; };   // space = mark - shift: on the air the mark is the HIGHER RF tone, so in USB the higher audio tone; reverse swaps
+struct RttyOptions { double sample_rate = 48000, mark_hz = 2125, shift_hz = 170, baud = 45.45; bool reverse = false, usos = true; double min_ratio = 3.0;
+    // 2026-12-12: find the signal by itself. auto_find: look for a tone pair shift_hz apart and follow its drift. pin_hz > 0: only near there (a click on
+    // the waterfall); 0: anywhere in search_lo..search_hi, moving on to the strongest other pair after hold_s of silence. mark_out: where it listens now (0 = nowhere yet).
+    bool auto_find = false; double pin_hz = 0, search_lo = 250, search_hi = 2900, hold_s = 4.0; std::shared_ptr<std::atomic<double>> mark_out; };   // space = mark - shift: on the air the mark is the HIGHER RF tone, so in USB the higher audio tone; reverse swaps
 class RttyDecoder : public TextDecoder {
 public:
     explicit RttyDecoder(RttyOptions o = {});

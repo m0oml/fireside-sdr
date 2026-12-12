@@ -315,5 +315,7 @@ private:
     void syncFilterEdits(); void cutsEdited(); void syncNotchBox(); void updateSpectrumNotches(); double rfToAudio(double off) const; double audioToRf(double f) const;
     QWidget* fm_box_ = nullptr; QComboBox *fm_dev_ = nullptr, *fm_tsq_ = nullptr, *fm_ttone_ = nullptr, *fm_rpt_ = nullptr; QSpinBox* fm_shift_ = nullptr; QPushButton* fm_rev_ = nullptr; double rev_shift_hz_ = 0;
     void buildFmControls(QVBoxLayout* col); void leaveReverse(); Memory currentMemory(const QString& name) const; void applyFmMemory(const Memory& m);
+    void clickOffset(double off); void pickDecoderTone(double audio_hz); void updateDecoderMarks();   // 2026-12-12: a click in the passband picks the CW / PSK31 / RTTY signal
+    std::shared_ptr<std::atomic<double>> rtty_mark_ = std::make_shared<std::atomic<double>>(0.0); double rtty_pin_ = 0;   // where the RTTY decoder listens (0 = looking); the picked tone (0 = anywhere)
     void loadSettings(); void refreshMemoryCombo(); void rebuildDecoder(); void outputControlsChanged(); void forgetLiveDevice();
 };

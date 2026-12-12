@@ -130,7 +130,8 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
                            "Off in every new window. Needs the direct stream, a measured drive level for the band; at most 5 minutes per over (long enough for any SSTV picture); unkeys if the program goes quiet for 15 s.");
     ext_w_ = new QDoubleSpinBox; ext_w_->setRange(1, 100); ext_w_->setDecimals(0); ext_w_->setValue(20); ext_w_->setSuffix(" W");
     ext_w_->setToolTip("Power when the other program's audio is at full scale (less if it is quieter; never more)");
-    ft_timer_ = new QTimer(this); ft_timer_->setSingleShot(true); connect(ft_timer_, &QTimer::timeout, this, &TransmitCard::startSend);
+    ft_timer_ = new QTimer(this); ft_timer_->setSingleShot(true); ft_timer_->setTimerType(Qt::PreciseTimer);   // a coarse timer fires up to 5 % early: 0.6 s on a 15 s wait, before the slot was heard (2026-12-12)
+    connect(ft_timer_, &QTimer::timeout, this, &TransmitCard::startSend);
     mem_ = new QLabel; mem_->setWordWrap(false); status_ = new QLabel("Transmit gets ready by itself once the radio is started (EEPROM check, about 16 s)."); status_->setWordWrap(true);
     auto row = [](std::initializer_list<QWidget*> ws, bool stretch = true) { auto* h = new QHBoxLayout; h->setSpacing(8); for (auto* w : ws) h->addWidget(w); if (stretch) h->addStretch(1); return h; };
     auto* tl = new QLabel("Tune at"); arm_->setMinimumWidth(130);

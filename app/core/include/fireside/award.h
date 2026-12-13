@@ -36,11 +36,13 @@ private:
 bool qsl_received(const std::string& flag);    // ADIF QSL_RCVD / LOTW_QSL_RCVD: "Y" only (case-insensitive); "R" (requested), "N", "I", "" are not
 class ConfirmedDxcc {
 public:
-    void clear() { dxcc_.clear(); }
-    void add(const std::string& call);         // one confirmed QSO
+    void clear() { dxcc_.clear(); band_.clear(); }
+    void add(const std::string& call, const std::string& band = "");   // one confirmed QSO (band: its ADIF band, "" when not known)
     bool needed(const std::string& call) const;
+    bool needed_on_band(const std::string& call, const std::string& band) const;   // the entity is not confirmed on this band (also true when not confirmed at all)
     size_t count() const { return dxcc_.size(); }
+    bool has_bands() const { return !band_.empty(); }   // false: no confirmed QSO came with a band, so the by-band answer means nothing
 private:
-    std::set<std::string> dxcc_;
+    std::set<std::string> dxcc_; std::set<std::pair<std::string, std::string>> band_;
 };
 }  // namespace fireside::award

@@ -211,7 +211,7 @@ TransmitCard::TransmitCard(RadioPanel* radio, ReceiverPanel* rx, bool simulated,
             { QSignalBlocker b(ft_repeat_); ft_repeat_->setChecked(false); } endAttPause(); from_cq_ = false;   // from_cq_ would send a finished QSO back to CQ
             if (seq_ && seq_->stage() == fireside::seq::Stage::Cq) { seq_->stop(); ft_timer_->stop(); ft_pending_.reset(); }   // still calling: a queued CQ is cancelled
             report("Auto CQ off: the over on the air (if any) finishes; no more CQs, also not after the QSO in progress."); updateButtons(); return; }
-        ft_repeat_->setChecked(true); cq_->click();
+        report("Auto CQ on: calling CQ, then answering whoever replies, until Auto CQ is turned off or Stop."); ft_repeat_->setChecked(true); cq_->click();
         if (!ft_pending_ && !worker_running_ && !att_pause_) { QSignalBlocker b(ft_repeat_); ft_repeat_->setChecked(false); QSignalBlocker c(auto_cq_); auto_cq_->setChecked(false); }   // not started (the reason is in the status line)
     });
     connect(ft_clear_, &QCheckBox::toggled, this, [this] { saveState(); });
@@ -682,7 +682,7 @@ void TransmitCard::callNeeded() {
     if (!auto_seq_->isChecked() || auto_hold_ || rx_hold_ || !tx_ || !tx_->armed() || qsoActive() || !(calling_cq || idle) || worker_running_) return;
     const auto c = rx_->nextCaller(auto_tried_); if (c.first.isEmpty() || !rx_->isNeededCaller(c.first)) return;   // the top is the needed station (unless one was queued by hand)
     if (calling_cq) { ft_timer_->stop(); ft_pending_.reset(); endAttPause(); if (seq_) seq_->stop(); }   // the CQ waiting for its slot gives way; Attended CQ stays ticked
-    if (idle) appLog("transmit", QString("needed DXCC: %1 heard while idle: answering (Call needed when idle)").arg(c.first));
+    if (idle) appLog("transmit", QString("%2: %1 heard while idle: answering (Call needed when idle)").arg(c.first, rx_->huntWhat(c.first)));
     from_cq_ = calling_cq; follow_pending_ = true; autoNext();                                   // autoNext answers the queue's top; afterwards back to CQ, or (idle) to listening
 }
 void TransmitCard::autoNext() {                         // auto mode, a QSO (or a 2-try call) has ended: answer the next station waiting in the callers area
@@ -698,7 +698,7 @@ void TransmitCard::autoNext() {                         // auto mode, a QSO (or 
         const bool needed = rx_->isNeededCaller(c.first);                                 // asked before replying: the reply takes them off the queue
         auto_reply_ = true; replyTo(c.second); auto_reply_ = false;
         if (seq_ && seq_->active() && QString::fromStdString(seq_->dx()).contains(c.first)) {
-            if (needed) { seq_->limit_tries(kNeededTries); report(QString("Calling %1: needed DXCC, calling CQ (%2 tries, then it rests 30 min): %3").arg(c.first).arg(kNeededTries).arg(ft_msg_->text())); return; }
+            if (needed) { seq_->limit_tries(kNeededTries); report(QString("Calling %1: %4, calling CQ (%2 tries, then it rests 30 min): %3").arg(c.first).arg(kNeededTries).arg(ft_msg_->text()).arg(rx_->huntWhat(c.first))); return; }
             seq_->limit_tries(kCallerTries); report(QString("Answering %1, who called earlier (%2 tries, then the next one): %3").arg(c.first).arg(kCallerTries).arg(ft_msg_->text()));
             return;
         }

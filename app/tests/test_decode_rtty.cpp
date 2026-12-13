@@ -90,6 +90,15 @@ TEST(rtty_a_click_picks_the_signal_near_it_not_the_strongest) {
     CHECK(edit(trim(run(a, o)), "WEAK STATION HERE") <= 1); CHECK(std::abs(o.mark_out->load() - 2200) < 8);
     o.pin_hz = 0; CHECK(edit(trim(run(a, o)), "AAAA STRONG ONE AAAA") <= 2);                                  // no click: the strongest
 }
+TEST(rtty_auto_off_stays_on_its_signal_through_a_gap) {
+    auto x = synth_rtty("FIRST STATION ", 1000, 170, 45.45, 48000, 0.2, 1.5); x.resize(x.size() + 48000 * 6, 0.0f);   // then 6 s quiet (more than the 4 s hold)
+    auto b = synth_rtty("OTHER LOUDER ONE ", 2200, 170, 45.45, 48000, 0.4, 0.5); x.insert(x.end(), b.begin(), b.end()); add_noise(x, 0.05, 9);
+    RttyOptions o; o.auto_find = true; o.mark_out = std::make_shared<std::atomic<double>>(0);
+    const std::string moved = run(x, o);
+    CHECK(moved.find("OTHER") != std::string::npos); CHECK(std::abs(o.mark_out->load() - 2200) < 8);       // Auto: moves on
+    o.hop = false; const std::string held = run(x, o);
+    CHECK(held.find("FIRST") != std::string::npos); CHECK(held.find("OTHER") == std::string::npos); CHECK(std::abs(o.mark_out->load() - 1000) < 8);   // Auto off: stays
+}
 TEST(rtty_auto_find_prints_nothing_on_noise) {
     std::vector<float> x(48000 * 10, 0.0f); add_noise(x, 0.3, 8); RttyOptions o; o.auto_find = true; o.mark_out = std::make_shared<std::atomic<double>>(0);
     CHECK(run(x, o).size() <= 2); CHECK_EQ(o.mark_out->load(), 0.0);

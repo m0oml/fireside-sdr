@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
                 else if (p.contains("/api/get_contacts_adif") && rl[0] == "POST") {                       // API v1: the confirmations (key in the body)
                     if (!QString::fromUtf8(buf->mid(he + 4, cl)).contains("\"key\":\"wl1testkey\"")) { code = 401; body = "{\"status\":\"failed\",\"reason\":\"missing or invalid api key\"}"; }
                     else body = "{\"status\":\"successful\",\"message\":\"Export successful\",\"lastfetchedid\":9,\"exported_records\":4,\"qsos\":["
-                                "{\"CALL\":\"DL2AL\",\"DXCC\":\"230\",\"LOTW_QSL_RCVD\":\"Y\",\"QSL_RCVD\":\"N\"},{\"CALL\":\"F5XYZ\",\"DXCC\":\"227\",\"LOTW_QSL_RCVD\":\"\",\"QSL_RCVD\":\"Y\"},"
+                                "{\"CALL\":\"DL2AL\",\"DXCC\":\"230\",\"BAND\":\"20M\",\"LOTW_QSL_RCVD\":\"Y\",\"QSL_RCVD\":\"N\"},{\"CALL\":\"F5XYZ\",\"DXCC\":\"227\",\"BAND\":\"40m\",\"LOTW_QSL_RCVD\":\"\",\"QSL_RCVD\":\"Y\"},"
                                 "{\"CALL\":\"JA1XYZ\",\"DXCC\":\"339\",\"LOTW_QSL_RCVD\":\"R\",\"QSL_RCVD\":\"N\"},{\"CALL\":\"VK2XYZ\",\"DXCC\":\"150\",\"LOTW_QSL_RCVD\":\"N\",\"QSL_RCVD\":\"N\"}]}"; }
                 c->write(QString("HTTP/1.1 %1 X\r\nContent-Type: application/json\r\nContent-Length: %2\r\nConnection: close\r\n\r\n").arg(code).arg(body.size()).toLatin1() + body); c->disconnectFromHost();
             });
@@ -197,7 +197,15 @@ int main(int argc, char** argv) {
                 { bool in_url = false, in_body = false; for (const auto& s2 : seen) if (s2.path.contains("get_contacts_adif")) { in_url |= s2.path.contains("wl1testkey"); in_body |= s2.body.contains("\"output_format\":\"json\"") && s2.body.contains("LOTW_QSL_RCVD"); }
                   step("hunt: the v1 key goes in the body, never the URL; JSON with the QSL fields is asked for", !in_url && in_body); }
                 step("hunt: Germany and France confirmed; Japan (requested) and Australia (worked) still needed",
-                     !lp->dxccNeeded("DL9XX") && !lp->dxccNeeded("F4ABC") && lp->dxccNeeded("JA1ABC") && lp->dxccNeeded("VK3ABC"));
+                     !lp->dxccNeedKind("DL9XX") && !lp->dxccNeedKind("F4ABC") && lp->dxccNeedKind("JA1ABC") == 1 && lp->dxccNeedKind("VK3ABC") == 1);
+                r->setDialHz(14.074e6); lp->setHuntBand(true);
+                step("hunt: new band: France confirmed on 40 m only is a DXCC new band on 20 m; Germany (confirmed on 20 m) is not", lp->dxccNeedKind("F4ABC") == 2 && !lp->dxccNeedKind("DL9XX") && lp->dxccNeedKind("JA1ABC") == 1);
+                r->clearCallers(); r->forgetHunted(); r->clearDecoded();
+                r->addDecodedText("094700  -12  0.2 1500 ~  CQ F4WKB JN18\n");                                       // worked before, but not on this band and mode (the fake log says so)
+                step("hunt: new band: a station worked only on other bands is queued, and says why", waitFor([&] { return r->isNeededCaller("F4WKB"); }) && r->callersText().contains("DXCC new band (20m)"));
+                r->endQso("F4WKB", true); clk += 20 * 60000; r->addDecodedText("101700  -12  0.2 1500 ~  CQ F4WKB JN18\n"); step("hunt: new band: worked on this band: not hunted again", !r->callersText().contains("F4WKB"));
+                lp->setHuntBand(false); step("hunt: new band untick: France not needed", !lp->dxccNeedKind("F4ABC"));
+                r->clearCallers(); r->forgetHunted();
                 r->clearCallers(); r->forgetHunted(); r->clearDecoded();
                 r->addDecodedText("094800  -9  0.1 2000 ~  M0OML CALL7X JN11\n");
                 r->addDecodedText("094815  -12  0.2 1100 ~  CQ JA1ABC PM95\n094815  -5  0.1 1400 ~  CQ DL9XX JO31\n");

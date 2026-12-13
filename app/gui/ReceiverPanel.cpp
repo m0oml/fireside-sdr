@@ -1,6 +1,7 @@
 #include "ReceiverPanel.h"
 #include <QElapsedTimer>
 #include "fireside/award.h"
+#include "fireside/logbook.h"
 #include "fireside/tx_meter.h"
 #include "fireside/bandplan.h"
 #include "fireside/wspr.h"
@@ -125,7 +126,9 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
     // ---- decoder: text from CW / PSK31 / RTTY
     { auto* body = new QVBoxLayout; body->setSpacing(6); auto* row = new QHBoxLayout; row->setSpacing(8);
       dec_mode_ = new QComboBox; dec_mode_->addItems({"Off", "CW (Morse)", "PSK31", "RTTY", "FT8", "FT4", "WSPR"}); dec_mode_->setToolTip("Decodes text from the received audio. Picking a decoder also sets the right receiver mode.");
-      dec_tone_ = new QSpinBox; dec_tone_->setRange(200, 3000); dec_tone_->setSingleStep(10); dec_tone_->setValue(700); dec_tone_->setSuffix(" Hz"); dec_tone_->setToolTip("CW: tone pitch. PSK31: signal centre. RTTY: mark tone, the higher of the two (space is 170 Hz below it, as on the air). FT8 and FT4 need none: they decode 200-3000 Hz. Double-click a decoded FT8/FT4 line to copy the station into the Log tab.");
+      dec_tone_ = new QSpinBox; dec_tone_->setRange(200, 3000); dec_tone_->setSingleStep(10); dec_tone_->setValue(700); dec_tone_->setSuffix(" Hz");
+      rtty_auto_ = new QCheckBox("Auto"); rtty_auto_->setChecked(true); rtty_auto_->setVisible(false); rtty_auto_->setToolTip("RTTY: ticked, the decoder moves on to the strongest other signal after 4 s of silence. Unticked, it stays on the signal it found or you clicked, through the gaps between overs (it still follows drift). Click another signal to move it.");
+      connect(rtty_auto_, &QCheckBox::toggled, this, [this] { if (decoderIndex() == 3) rebuildDecoder(); applySettings(); }); dec_tone_->setToolTip("CW: tone pitch. PSK31: signal centre. RTTY: mark tone, the higher of the two (space is 170 Hz below it, as on the air). FT8 and FT4 need none: they decode 200-3000 Hz. Double-click a decoded FT8/FT4 line to copy the station into the Log tab.");
       auto* clear = new QPushButton("Clear"); dec_status_ = new QLabel("Decoder off"); dec_status_->setObjectName("muted");
       tx_btn_ = new QPushButton("TX lab  \u25B8"); tx_btn_->setCheckable(true); tx_btn_->setVisible(false); tx_btn_->setToolTip("Show or hide the transmit lab (offline: renders files, not connected to the radio). The radio's transmit controls are to the right of the decoder.");
       my_call_ = new QLineEdit; my_call_->setPlaceholderText("my call"); my_call_->setMaximumWidth(100);
@@ -136,7 +139,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
       ext_box_ = new QCheckBox("External program");
       ext_box_->setToolTip("Another program (WSJT-X, JS8Call, fldigi ...) decodes, logs and spots: our decoder, auto sequence + log and PSK Reporter uploads are turned off "
                            "(and come back as they were when you untick this). Receive audio goes to \"Fireside RX audio\" (Audio tab).");
-      row->addWidget(dec_mode_); row->addWidget(ext_box_); row->addWidget(dec_tone_); row->addWidget(my_call_); row->addWidget(clear); row->addWidget(clear_qso_); row->addWidget(dec_status_, 1); row->addWidget(tx_btn_);
+      row->addWidget(dec_mode_); row->addWidget(ext_box_); row->addWidget(dec_tone_); row->addWidget(rtty_auto_); row->addWidget(my_call_); row->addWidget(clear); row->addWidget(clear_qso_); row->addWidget(dec_status_, 1); row->addWidget(tx_btn_);
       dec_text_ = new QPlainTextEdit; dec_text_->setReadOnly(true); dec_text_->setMaximumBlockCount(1000); dec_text_->setFixedHeight(84); dec_text_->setVisible(false); dec_text_->setPlaceholderText("Decoded text appears here");
       body->addLayout(row);
       qso_text_ = new QPlainTextEdit; qso_text_->setReadOnly(true); qso_text_->setMaximumBlockCount(400); qso_text_->setPlaceholderText("Your QSOs: what is sent to you, and what you send"); qso_text_->setVisible(false);
@@ -342,7 +345,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
             if (!first) { clearDecoded(); clearQso(); }                               // another band: the decodes and the QSO pane start empty (user 2026-11-27)
             if (!first && !restoring_ && !recalling_) applyAutoSideband();
         }
-        noteBand(); heard_ftx_.clear(); if (rtty_pin_ > 0 && decoderIndex() == 3) { rtty_pin_ = 0; rebuildDecoder(); } updateDecoderMarks(); emit dialChanged(hz); });   // a picked RTTY tone means nothing on another dial: look again   // stations heard on another dial are not where they are now
+        noteBand(); heard_ftx_.clear(); { const QString bk = QString::fromStdString(fireside::logbook::band_for_hz(hz)); if (bk != hunt_band_) { hunt_band_ = bk; call_worked_.clear(); needed_wait_.clear(); needed_unknown_.clear(); } }   /* worked-before answers were for the old band */ if (rtty_pin_ > 0 && decoderIndex() == 3) { rtty_pin_ = 0; rebuildDecoder(); } updateDecoderMarks(); emit dialChanged(hz); });   // a picked RTTY tone means nothing on another dial: look again   // stations heard on another dial are not where they are now
     connect(bandplan_, &QCheckBox::toggled, this, [this](bool on) { spectrum_->setBandPlan(on); });
     connect(avg_, &QComboBox::currentIndexChanged, this, [this](int i) { static const float a[] = {1.f, 0.5f, 0.3f, 0.15f}; spectrum_->setAveraging(a[std::clamp(i, 0, 3)]); });
     spectrum_->setAveraging(0.5f);
@@ -878,7 +881,7 @@ void ReceiverPanel::saveSettings() {
     QSettings q("fireside", "receiver");
     q.setValue("dial_hz", dialHz()); q.setValue("mode", modeIndex()); q.setValue("agc", agcIndex()); q.setValue("manual_gain_db", gain_->value()); q.setValue("filter", filter_width_); q.setValue("filter_low", filter_low_); q.setValue("shape", filter_shape_); q.setValue("step", steps_->checkedId());
     q.setValue("nb", nb_->isChecked()); q.setValue("nr", nr_->isChecked()); q.setValue("nr2", nr2_->isChecked()); q.setValue("anf", anf_->isChecked()); q.setValue("mirror_live", mirror_live_); q.setValue("mirror_file", mirror_file_); if (loop_) q.setValue("loop", loop_->isChecked());
-    q.setValue("notch", notch_->value()); { QStringList nl; for (double f : notch_list_) nl << QString::number(f); q.setValue("notches", nl.join(",")); } q.setValue("squelch", squelch_->value()); q.setValue("decoder", decoderIndex()); q.setValue("decoder_tone", dec_tone_->value()); q.setValue("my_call", my_call_->text()); q.setValue("am_detector", am_det_->currentIndex()); q.setValue("palette", palette_->currentIndex()); q.setValue("axis_settle", settle_->currentIndex()); q.setValue("tx_open", transmitOpen()); q.setValue("floor", floor_->value()); q.setValue("bandplan", bandplan_->isChecked()); q.setValue("spectrum_avg", avg_->currentIndex()); q.setValue("volume", volume_->value()); q.setValue("muted", mute_->isChecked()); if (auto_sb_) q.setValue("auto_sideband", auto_sb_->isChecked());
+    q.setValue("notch", notch_->value()); { QStringList nl; for (double f : notch_list_) nl << QString::number(f); q.setValue("notches", nl.join(",")); } q.setValue("squelch", squelch_->value()); q.setValue("decoder", decoderIndex()); q.setValue("decoder_tone", dec_tone_->value()); q.setValue("rtty_auto", rtty_auto_->isChecked()); q.setValue("my_call", my_call_->text()); q.setValue("am_detector", am_det_->currentIndex()); q.setValue("palette", palette_->currentIndex()); q.setValue("axis_settle", settle_->currentIndex()); q.setValue("tx_open", transmitOpen()); q.setValue("floor", floor_->value()); q.setValue("bandplan", bandplan_->isChecked()); q.setValue("spectrum_avg", avg_->currentIndex()); q.setValue("volume", volume_->value()); q.setValue("muted", mute_->isChecked()); if (auto_sb_) q.setValue("auto_sideband", auto_sb_->isChecked());
     q.setValue("fm_deviation", fm_dev_->currentIndex()); q.setValue("fm_tone_squelch_hz", toneSquelchHz()); q.setValue("fm_tx_tone_hz", txToneHz()); q.setValue("fm_shift_hz", repeaterShiftHz());
     if (if_ && if_->isEnabled()) q.setValue("if_index", if_->currentIndex());                // not while a radio session holds it locked (9 kHz)
     q.beginWriteArray("memories"); for (size_t i = 0; i < memories_.size(); ++i) { q.setArrayIndex(int(i)); q.setValue("name", memories_[i].name); q.setValue("hz", memories_[i].hz); q.setValue("mode", memories_[i].mode); q.setValue("width", memories_[i].width); q.setValue("low", memories_[i].low); q.setValue("fm_dev", memories_[i].fm_dev); q.setValue("tsq_hz", memories_[i].tsq_hz); q.setValue("ttone_hz", memories_[i].ttone_hz); q.setValue("shift_hz", memories_[i].shift_hz); } q.endArray();
@@ -907,6 +910,7 @@ void ReceiverPanel::loadSettings() {
     if (if_->isEnabled()) if_->setCurrentIndex(std::clamp(q.value("if_index", 0).toInt(), 0, 1));
     if (q.contains("dial_hz")) setDialHz(q.value("dial_hz").toDouble());
     my_call_->setText(q.value("my_call").toString().trimmed().toUpper()); if (auto_sb_) auto_sb_->setChecked(q.value("auto_sideband", true).toBool());                                      // before the decoder below is rebuilt with it
+    { QSignalBlocker b(rtty_auto_); rtty_auto_->setChecked(q.value("rtty_auto", true).toBool()); }
     if (q.contains("decoder") && q.value("decoder").toInt() > 0) { setDecoderIndex(q.value("decoder").toInt()); dec_tone_->setValue(q.value("decoder_tone", dec_tone_->value()).toInt()); rebuildDecoder(); }
     memories_.clear(); const int n = q.beginReadArray("memories");
     for (int i = 0; i < n; ++i) { q.setArrayIndex(i); memories_.push_back({q.value("name").toString(), q.value("hz").toDouble(), std::clamp(q.value("mode").toInt(), 0, 4), q.value("width").toDouble(), q.value("low", 150.0).toDouble(),
@@ -960,7 +964,7 @@ void ReceiverPanel::setDecoderIndex(int i) {
     if (i >= 4) filter_width_ = 3600, rebuildFilterButtons();                                                        // FT8 spans 200-3000 Hz (WSPR sits at 1400-1600): the widest voice filter (applySettings below)
     dec_text_->setVisible(i != 0); if (callers_) callers_->setVisible(isFtIndex(i)); clearCallers(); if (qso_text_) qso_text_->setVisible(isFtIndex(i)); if (clear_qso_) clear_qso_->setVisible(isFtIndex(i));
     if (tx_side_) { dec_text_->setMinimumHeight(i >= 4 ? 110 : 60); dec_text_->setMaximumHeight(QWIDGETSIZE_MAX); }   // beside the transmit card: fill its height
-    else dec_text_->setFixedHeight(i >= 4 ? 190 : 84); dec_tone_->setVisible(i != 0 && i < 4);   // CW / PSK31 / RTTY only: FT8 and FT4 decode the whole passband    // FT8 prints a dozen lines per slot dec_status_->setText(i == 0 ? "Decoder off" : "Waiting for a signal...");
+    else dec_text_->setFixedHeight(i >= 4 ? 190 : 84); dec_tone_->setVisible(i != 0 && i < 4); rtty_auto_->setVisible(i == 3);   // CW / PSK31 / RTTY only: FT8 and FT4 decode the whole passband    // FT8 prints a dozen lines per slot dec_status_->setText(i == 0 ? "Decoder off" : "Waiting for a signal...");
     rebuildDecoder(); applySettings(); syncGroup(); emit decoderSelected(i);
 }
 QString ReceiverPanel::myCall() const {                                    // the Decoder card's box, else the Log tab's station callsign (from Wavelog)
@@ -971,7 +975,7 @@ void ReceiverPanel::rebuildDecoder() {
     switch (decoderIndex()) {
         case 1: { decode::CwOptions o; o.pitch_hz = dec_tone_->value(); engine_.set_decoder(std::make_unique<decode::CwDecoder>(o)); break; }
         case 2: { decode::PskOptions o; o.center_hz = dec_tone_->value(); engine_.set_decoder(std::make_unique<decode::Psk31Decoder>(o)); break; }
-        case 3: { decode::RttyOptions o; o.mark_hz = dec_tone_->value(); o.reverse = modeIndex() == 1; o.auto_find = true; o.pin_hz = rtty_pin_; rtty_mark_->store(0); o.mark_out = rtty_mark_;   // LSB: the mark is the lower audio tone
+        case 3: { decode::RttyOptions o; o.mark_hz = dec_tone_->value(); o.reverse = modeIndex() == 1; o.auto_find = true; o.pin_hz = rtty_pin_; o.hop = rtty_auto_->isChecked(); rtty_mark_->store(0); o.mark_out = rtty_mark_;   // LSB: the mark is the lower audio tone
                   engine_.set_decoder(std::make_unique<decode::RttyDecoder>(o)); break; }
         case 4: { if (!engine_.status().live) engine_.with_source([](IqSource* s) { if (s) s->rewind(); });   // a recording is taken to start on a slot boundary, so start it from the top
                   decode::Ft8Options o; o.wall_clock = engine_.status().live; o.my_call = myCall().toStdString(); { QPointer<ReceiverPanel> me(this); o.late_lines = [me](const std::string& t) { const QString q = QString::fromStdString(t); QMetaObject::invokeMethod(qApp, [me, q] { if (me) me->addDecodedText(q); }, Qt::QueuedConnection); }; } /* a cut-short slot's weak decodes, later */ engine_.set_decoder(std::make_unique<decode::Ft8Decoder>(o)); break; }   // live audio follows UTC slots; a file is taken to start at a slot boundary
@@ -1187,7 +1191,9 @@ void ReceiverPanel::addDecodedText(const QString& t0) {
         }
         if (needed_fn_ && !is_me(m.from, me)) {                                    // the needed-DXCC hunt
             const QString fb = QString::fromStdString(fireside::qrz::base_call(m.from));
-            if (m.cq && needed_fn_(QString::fromStdString(m.from))) queueNeeded(fb, (ln.indexOf(kInfoSep) < 0 ? ln : ln.left(ln.indexOf(kInfoSep))).trimmed());
+            const int kind = m.cq ? needed_fn_(QString::fromStdString(m.from)) : 0;
+            if (kind) hunt_kind_[fb] = kind;
+            if (kind) queueNeeded(fb, (ln.indexOf(kInfoSep) < 0 ? ln : ln.left(ln.indexOf(kInfoSep))).trimmed());
             else if (!m.cq && !m.to.empty() && !is_me(m.to, me))                  // now working someone else: off the queue (back when they call CQ again)
                 for (int qi = 0; qi < caller_list_.size(); ++qi) if (caller_list_[qi].call == fb && caller_list_[qi].needed && !caller_list_[qi].manual) { caller_list_.removeAt(qi); renderCallers(); break; }
         }
@@ -1235,21 +1241,21 @@ void ReceiverPanel::noteCallWorked(const QString& callIn, int state) {
     recolourInfo(call); renderCallers();
     if (needed_wait_.contains(call)) {                                                                       // a hunted caller held back for this answer
         const QString l = needed_wait_.take(call);
-        if (state < 1) queueNeeded(call, l); else appLog("receiver", QString("needed DXCC: %1 already worked: not hunted").arg(call));
+        if (state < needLimit(call)) queueNeeded(call, l); else appLog("receiver", QString("%1: %2 already worked%3: not hunted").arg(huntWhat(call), call, needLimit(call) == 2 ? " on this band" : ""));
     }
-    if (state < 1) return;
+    if (state < needLimit(call)) return;
     for (int i = 0; i < caller_list_.size(); ++i) if (caller_list_[i].call == call && caller_list_[i].needed && !caller_list_[i].manual) {   // the hunt queued it: off again (one that called us, or queued by hand, stays)
-        caller_list_.removeAt(i); renderCallers(); appLog("receiver", QString("needed DXCC: %1 already worked: off the queue").arg(call)); break; }
+        caller_list_.removeAt(i); renderCallers(); appLog("receiver", QString("%1: %2 already worked: off the queue").arg(huntWhat(call), call)); break; }
 }
 void ReceiverPanel::queueNeeded(const QString& call, const QString& line, bool unchecked) {
-    if (call.isEmpty() || call == qso_partner_ || hunted_done_.contains(call)) return;
-    if (call_worked_.value(call, 0) >= 1) return;
+    if (call.isEmpty() || call == qso_partner_ || hunted_done_.contains(doneKey(call))) return;
+    if (call_worked_.value(call, 0) >= needLimit(call)) return;
     if (!unchecked && !call_worked_.contains(call) && !needed_unknown_.remove(call)) {                                                           // not known yet: wait for the log's answer (normally well under a second) so a worked station is never called
         const bool first = !needed_wait_.contains(call); needed_wait_[call] = line;
         if (first) QTimer::singleShot(5000, this, [this, call] {                                                   // no answer (Wavelog down or slow): hunt it anyway rather than never
             if (!needed_wait_.contains(call)) return;
             const QString l = needed_wait_.take(call);
-            appLog("receiver", QString("needed DXCC: %1: no worked-before answer from the log in 5 s, queued unchecked").arg(call));
+            appLog("receiver", QString("%2: %1: no worked-before answer from the log in 5 s, queued unchecked").arg(call, huntWhat(call)));
             queueNeeded(call, l, true);
         });
         return;
@@ -1261,9 +1267,10 @@ void ReceiverPanel::queueNeeded(const QString& call, const QString& line, bool u
     int at = 0; while (at < caller_list_.size() && caller_list_[at].manual) ++at;                                // below what the operator queued by hand
     caller_list_.insert(at, {call, line, info_by_call_.value(call), tag_by_call_.value(call, -1), now, false, true});
     needed_seen_.insert(call); renderCallers();
-    appLog("receiver", QString("needed DXCC: %1 calling CQ, queued at place %2").arg(call).arg(at + 1));
+    appLog("receiver", QString("%3: %1 calling CQ, queued at place %2").arg(call).arg(at + 1).arg(huntWhat(call)));
     emit neededQueued(call);
 }
+QString ReceiverPanel::huntWhat(const QString& call) const { return hunt_kind_.value(call, 1) == 2 ? QString("DXCC new band (%1)").arg(hunt_band_) : QString("needed DXCC"); }
 bool ReceiverPanel::isNeededCaller(const QString& call) const { for (const auto& c : caller_list_) if (c.call == call) return c.needed; return false; }
 void ReceiverPanel::queueTop(const QString& call, const QString& line) {
     if (call.isEmpty() || call == qso_partner_) return;
@@ -1280,7 +1287,7 @@ void ReceiverPanel::removeCaller(const QString& call) {
     for (int i = 0; i < caller_list_.size(); ++i) if (caller_list_[i].call == call) { caller_list_.removeAt(i); renderCallers(); return; }
 }
 void ReceiverPanel::clearCallers() { caller_list_.clear(); moved_on_.clear(); kept_out_said_.clear(); needed_rest_.clear(); needed_wait_.clear(); needed_unknown_.clear(); renderCallers(); }   // the hunt's worked/cancelled memory stays: a band change must not bring back a station just worked (T77C called again, 2026-12-03)
-void ReceiverPanel::forgetHunted() { hunted_done_.clear(); needed_seen_.clear(); call_worked_.clear(); }
+void ReceiverPanel::forgetHunted() { hunted_done_.clear(); needed_seen_.clear(); call_worked_.clear(); hunt_kind_.clear(); }
 void ReceiverPanel::tickCallers() {
     fadeQsos();
     const qint64 now = callersNow(); bool changed = false;                       // a needed station's CQ not heard for 3 minutes: gone (it comes back with its next CQ)
@@ -1289,7 +1296,7 @@ void ReceiverPanel::tickCallers() {
 }                                  // the queue keeps its stations until worked, removed or moved on (no time limit)
 QString ReceiverPanel::callersText() const {
     QStringList out;
-    for (const auto& c : caller_list_) { QString l = c.line; if (c.tag >= 0 || !c.info.isEmpty()) l += kInfoSep + (c.tag >= 0 ? QString(fireside::award::tag_text(c.tag)) : QString()).leftJustified(kTagCols) + c.info; if (c.needed && !c.manual) l += "  (needed DXCC, calling CQ)"; out << l; }
+    for (const auto& c : caller_list_) { QString l = c.line; if (c.tag >= 0 || !c.info.isEmpty()) l += kInfoSep + (c.tag >= 0 ? QString(fireside::award::tag_text(c.tag)) : QString()).leftJustified(kTagCols) + c.info; if (c.needed && !c.manual) l += "  (" + huntWhat(c.call) + ", calling CQ)"; out << l; }
     return out.join('\n');
 }
 static QColor tagColour(int tag) {
@@ -1338,7 +1345,7 @@ void ReceiverPanel::renderCallers() {
             html += QString("<span style='color:%1;'>%2</span>").arg(call_worked_.contains(cl.call) ? infoColour(cl.call).name() : QString("#aab3c5"), cl.info.toHtmlEscaped());
         }
         if (cl.manual) html += "<span style='color:#9fb4d8;'>&nbsp;&nbsp;(queued by hand)</span>";
-        else if (cl.needed) html += "<span style='color:#f0a8ff;'>&nbsp;&nbsp;(needed DXCC, calling CQ)</span>";
+        else if (cl.needed) html += "<span style='color:#f0a8ff;'>&nbsp;&nbsp;(" + huntWhat(cl.call).toHtmlEscaped() + ", calling CQ)</span>";
         lab->setText(html); lab->setProperty("queue_line", cl.line); lab->installEventFilter(this); row->setProperty("queue_line", cl.line); row->installEventFilter(this);
         h->addWidget(up); h->addWidget(x); h->addWidget(lab, 1);
         const QString call = cl.call;
@@ -1446,8 +1453,8 @@ void ReceiverPanel::setQsoPartner(const QString& call) {
 void ReceiverPanel::endQso(const QString& call, bool done) {               // the sequence finished: a closing line, and the pane takes callers again
     const QString b = QString::fromStdString(fireside::qrz::base_call(call.toStdString()));
     const bool by_hand = !done && !b.isEmpty() && b == cancelled_call_;
-    if (!b.isEmpty() && done) { call_worked_[b] = 2; hunted_done_.insert(b); recolourInfo(b); }        // worked now: the cached 'never worked' answer from before the QSO must not hunt them again
-    if (!b.isEmpty() && needed_seen_.contains(b)) { if (done || by_hand) hunted_done_.insert(b); else needed_rest_.insert(b, callersNow()); }   // the hunt: worked, or ended by hand with the x = not again this session (user 2026-11-30); no answer = rest 30 min
+    if (!b.isEmpty() && done) { call_worked_[b] = 2; hunted_done_.insert(b); hunted_done_.insert(b + "|" + QString::fromStdString(fireside::logbook::band_for_hz(dialHz()))); recolourInfo(b); }   // b|band: worked on this band, for the new-band hunt        // worked now: the cached 'never worked' answer from before the QSO must not hunt them again
+    if (!b.isEmpty() && needed_seen_.contains(b)) { if (done || by_hand) hunted_done_.insert(doneKey(b)); else needed_rest_.insert(b, callersNow()); }   // the hunt: worked, or ended by hand with the x = not again this session (user 2026-11-30); no answer = rest 30 min
     const bool cancelled = !done && !b.isEmpty() && b == cancelled_call_; if (cancelled) cancelled_call_.clear();
     if (!b.isEmpty()) { removeCaller(b); if (done || cancelled) { moved_on_.insert(b, callersNow()); kept_out_said_.remove(b); } }   // ended by hand (the x): not queued again for 10 min either   // off the callers list; worked: not back for 10 min. Given up on: back as soon as they call again (they may have heard us late)
     if (qso_text_) { qso_text_->moveCursor(QTextCursor::End); QTextCursor c = qso_text_->textCursor(); if (!qso_text_->document()->isEmpty()) c.insertBlock();

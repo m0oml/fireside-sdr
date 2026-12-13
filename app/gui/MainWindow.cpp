@@ -106,7 +106,7 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
         connect(receiver_, &ReceiverPanel::receiveLost, tx_card_, &TransmitCard::onReceiveLost);     // no receive: auto transmit stops (RF in the shack can stop the stream)
         connect(receiver_, &ReceiverPanel::callerDecoded, tx_card_, &TransmitCard::heardLine);
         connect(receiver_, &ReceiverPanel::neededQueued, tx_card_, &TransmitCard::neededHeard);
-        receiver_->setNeededSource([this](const QString& call) { return log_panel_ && log_panel_->dxccNeeded(call); });   // the needed-DXCC hunt: the Log tab knows what is confirmed
+        receiver_->setNeededSource([this](const QString& call) { return log_panel_ ? log_panel_->dxccNeedKind(call) : 0; });   // the needed-DXCC hunt: the Log tab knows what is confirmed
         connect(tx_card_, &TransmitCard::logQso, log_panel_, &LogPanel::logAuto);
         connect(tx_card_, &TransmitCard::qsoPartner, receiver_, &ReceiverPanel::setQsoPartner);
         connect(tx_card_, &TransmitCard::qsoEnded, receiver_, &ReceiverPanel::endQso);

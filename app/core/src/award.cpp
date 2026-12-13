@@ -44,6 +44,12 @@ int WorkedIndex::tag(const std::string& call, const std::string& band_in, const 
     return kNone;
 }
 bool qsl_received(const std::string& flag) { return flag == "Y" || flag == "y"; }
-void ConfirmedDxcc::add(const std::string& call) { const decode::Entity e = decode::dxcc_entity(call); if (e.ok) dxcc_.insert(e.dxcc); }
+void ConfirmedDxcc::add(const std::string& call, const std::string& band) {
+    const decode::Entity e = decode::dxcc_entity(call); if (!e.ok) return;
+    dxcc_.insert(e.dxcc); if (!band.empty()) band_.insert({e.dxcc, norm_band(band)});
+}
+bool ConfirmedDxcc::needed_on_band(const std::string& call, const std::string& band) const {
+    const decode::Entity e = decode::dxcc_entity(call); return e.ok && !band.empty() && !band_.count({e.dxcc, norm_band(band)});
+}
 bool ConfirmedDxcc::needed(const std::string& call) const { const decode::Entity e = decode::dxcc_entity(call); return e.ok && !dxcc_.count(e.dxcc); }
 }  // namespace fireside::award

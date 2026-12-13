@@ -74,7 +74,7 @@ struct RttyDecoder::Impl {
         }
         else {
             quiet_s += dt;
-            if (!locked || quiet_s >= o.hold_s) {                                            // nothing on our pair for a while: the strongest one allowed
+            if (!locked || (o.hop && quiet_s >= o.hold_s)) {                                            // nothing on our pair for a while: the strongest one allowed
                 const double lo = o.pin_hz > 0 ? o.pin_hz - span : o.search_lo, hi = o.pin_hz > 0 ? o.pin_hz + span : o.search_hi;
                 double m = 0; if (best_pair(lo, hi, m) > 0) { tune(m); locked = true; quiet_s = 0; seen.clear(); replay = true; }
             }

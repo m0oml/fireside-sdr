@@ -105,8 +105,14 @@ LogPanel::LogPanel(ReceiverPanel* rx, QWidget* parent) : QWidget(parent), rx_(rx
                           "Never breaks into a QSO. Needs the API v1 key on the connection card. The confirmations are read at start-up and every 3 hours.");
         hunt_->setChecked(qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS") ? true : QSettings("fireside", "log").value("hunt_dxcc", true).toBool());
         connect(hunt_, &QCheckBox::toggled, this, [this](bool v) { if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QSettings("fireside", "log").setValue("hunt_dxcc", v); });
+        hunt_band_ = new QCheckBox("Hunt DXCC new band (not confirmed on the band you are on)");
+        hunt_band_->setToolTip("As the needed-DXCC hunt, for a country confirmed on other bands but not on this one (LoTW or card).\n"
+                               "Same rules: the station must be calling CQ, it goes to the top of the queue, 6 tries then it rests 30 minutes, never breaks into a QSO.\n"
+                               "A station already worked on this band and mode is not called; one worked only on other bands is.");
+        hunt_band_->setChecked(!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS") && QSettings("fireside", "log").value("hunt_dxcc_band", false).toBool());
+        connect(hunt_band_, &QCheckBox::toggled, this, [this](bool v) { if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QSettings("fireside", "log").setValue("hunt_dxcc_band", v); });
         conf_state_ = new QLabel("Confirmations not read yet"); conf_state_->setObjectName("muted"); conf_state_->setWordWrap(true);
-        hf->addWidget(hunt_, (i + 1) / 2 + 1, 0, 1, 2); hf->addWidget(conf_state_, (i + 1) / 2 + 2, 0, 1, 2);
+        hf->addWidget(hunt_, (i + 1) / 2 + 1, 0, 1, 2); hf->addWidget(hunt_band_, (i + 1) / 2 + 2, 0, 1, 2); hf->addWidget(conf_state_, (i + 1) / 2 + 3, 0, 1, 2);
         hf->setColumnStretch(1, 1); }
     { auto* top = new QHBoxLayout; top->setSpacing(12); top->addWidget(theme::makeCard("Wavelog connection", cf), 3); top->addWidget(theme::makeCard("QRZ.com callbook", qf), 3); top->addWidget(theme::makeCard("Follow the dial", rf), 2); top->addWidget(theme::makeCard("Highlight on decodes", hf), 3); outer->addLayout(top); }
     // ---- two widgets for the Receiver tab (take*Widget): a small LOOKUP box (callsign + Enter -> who is it, have I worked them), and the large LOG form that replaces the Band and Mode cards
@@ -607,7 +613,7 @@ void LogPanel::loadConfirmed() {
     QNetworkRequest r(QUrl(QString::fromStdString(base) + "/index.php/api/get_contacts_adif"));
     r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json"); r.setRawHeader("Accept", "application/json"); r.setTransferTimeout(60000);
     QJsonObject b; b["key"] = key; b["station_id"] = station_->value(); b["fetchfromid"] = 0; b["output_format"] = "json";
-    b["fields"] = QJsonArray{"CALL", "DXCC", "LOTW_QSL_RCVD", "QSL_RCVD"};
+    b["fields"] = QJsonArray{"CALL", "DXCC", "BAND", "LOTW_QSL_RCVD", "QSL_RCVD"};
     auto* rep = net_->post(r, QJsonDocument(b).toJson(QJsonDocument::Compact));
     connect(rep, &QNetworkReply::finished, this, [this, rep] {
         rep->deleteLater(); conf_busy_ = false;
@@ -619,8 +625,8 @@ void LogPanel::loadConfirmed() {
             return;
         }
         fireside::award::ConfirmedDxcc c; int n = 0;
-        auto take = [&](const QString& call, const QString& lotw, const QString& card) { ++n; if (fireside::award::qsl_received(lotw.trimmed().toStdString()) || fireside::award::qsl_received(card.trimmed().toStdString())) c.add(call.trimmed().toStdString()); };
-        if (o.contains("qsos")) for (const auto& x : o.value("qsos").toArray()) { const QJsonObject q = x.toObject(); take(q.value("CALL").toString(), q.value("LOTW_QSL_RCVD").toString(), q.value("QSL_RCVD").toString()); }
+        auto take = [&](const QString& call, const QString& band, const QString& lotw, const QString& card) { ++n; if (fireside::award::qsl_received(lotw.trimmed().toStdString()) || fireside::award::qsl_received(card.trimmed().toStdString())) c.add(call.trimmed().toStdString(), band.trimmed().toStdString()); };
+        if (o.contains("qsos")) for (const auto& x : o.value("qsos").toArray()) { const QJsonObject q = x.toObject(); take(q.value("CALL").toString(), q.value("BAND").toString(), q.value("LOTW_QSL_RCVD").toString(), q.value("QSL_RCVD").toString()); }
         else if (o.value("adif").isString()) {                                        // an older Wavelog that ignores output_format: read the ADIF
             const std::string adif = o.value("adif").toString().toStdString(); size_t pos = 0;
             auto field = [](const std::string& rec, const char* name) { std::string lo = rec; for (auto& ch : lo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
@@ -629,17 +635,23 @@ void LogPanel::loadConfirmed() {
             std::string low = adif; for (auto& ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
             for (;;) { const size_t e = low.find("<eor>", pos); if (e == std::string::npos) break;
                 const std::string rec = adif.substr(pos, e - pos); pos = e + 5; const std::string call = field(rec, "call"); if (call.empty()) continue;
-                take(QString::fromStdString(call), QString::fromStdString(field(rec, "lotw_qsl_rcvd")), QString::fromStdString(field(rec, "qsl_rcvd"))); }
+                take(QString::fromStdString(call), QString::fromStdString(field(rec, "band")), QString::fromStdString(field(rec, "lotw_qsl_rcvd")), QString::fromStdString(field(rec, "qsl_rcvd"))); }
         }
         confirmed_ = c; conf_ready_ = true;
-        conf_state_->setText(QString("Confirmations read %1 UTC: %2 DXCC entities confirmed (LoTW or card) in %3 QSOs").arg(QDateTime::currentDateTimeUtc().toString("HH:mm")).arg(c.count()).arg(n));
+        conf_state_->setText(QString("Confirmations read %1 UTC: %2 DXCC entities confirmed (LoTW or card) in %3 QSOs%4").arg(QDateTime::currentDateTimeUtc().toString("HH:mm")).arg(c.count()).arg(n).arg(c.count() && !c.has_bands() ? QString("; no bands came with them, so no new-band hunt") : QString()));
     });
 }
 QString LogPanel::confirmedStatus() const { return conf_state_ ? conf_state_->text() : QString(); }
 void LogPanel::setHunt(bool on) { if (hunt_) hunt_->setChecked(on); }
 void LogPanel::setV1Key(const QString& key) { if (v1_key_) v1_key_->setText(key); }
-bool LogPanel::dxccNeeded(const QString& call) const { return hunt_ && hunt_->isChecked() && conf_ready_ && confirmed_.needed(call.toStdString()); }
-void LogPanel::setConfirmedForTests(const QStringList& calls) { confirmed_.clear(); for (const QString& c : calls) confirmed_.add(c.toStdString()); conf_ready_ = true; if (hunt_) hunt_->setChecked(true); }
+int LogPanel::dxccNeedKind(const QString& call) const {
+    if (!conf_ready_) return 0; const std::string c = call.toStdString();
+    if (hunt_ && hunt_->isChecked() && confirmed_.needed(c)) return 1;
+    if (hunt_band_ && hunt_band_->isChecked() && confirmed_.has_bands() && confirmed_.needed_on_band(c, band_for_hz(rx_->dialHz()))) return 2;
+    return 0;
+}
+void LogPanel::setHuntBand(bool on) { if (hunt_band_) hunt_band_->setChecked(on); }
+void LogPanel::setConfirmedForTests(const QStringList& calls) { confirmed_.clear(); for (const QString& c : calls) confirmed_.add(c.section('|', 0, 0).toStdString(), c.section('|', 1, 1).toStdString()); conf_ready_ = true; if (hunt_) hunt_->setChecked(true); }
 bool LogPanel::fillFromDecode(const QString& line) {
     int snr = 0; const std::string text = ftx_line_text(line.toStdString(), &snr); const FtxMessage m = parse_ftx_message(text);
     if (!m.ok) { setStatus("That line has no usable callsign"); return false; }

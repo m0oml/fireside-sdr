@@ -157,8 +157,9 @@ public:
     // Needed-DXCC hunt (user 2026-11-29): a station calling CQ whose entity is not confirmed (the Log tab decides: setNeededSource) goes to the top of the queue,
     // below any station queued by hand. It leaves the queue when heard working someone else or after 3 minutes without a CQ. A needed station given up on
     // (no answer) is not queued again for 30 minutes; one worked is not hunted again this session; one removed with [x] rests 10 minutes like any other.
-    void setNeededSource(std::function<bool(const QString& call)> f) { needed_fn_ = std::move(f); }
+    void setNeededSource(std::function<int(const QString& call)> f) { needed_fn_ = std::move(f); }   // 0 not needed, 1 needed DXCC, 2 DXCC new band
     bool isNeededCaller(const QString& call) const;        // in the queue as a needed-DXCC station
+    QString huntWhat(const QString& call) const;           // "needed DXCC" or "DXCC new band (20m)": why the hunt queued it
     static constexpr qint64 kNeededRestMs = 30 * 60000, kNeededStaleMs = 3 * 60000;
     void tickCallers();                                  // fades and expires (a 1 s timer calls it; tests call it with their own clock)
     void setCallersClockForTests(std::function<qint64()> now_ms) { callers_now_ = std::move(now_ms); }
@@ -293,7 +294,7 @@ private:
     struct Caller { QString call, line, info; int tag = -1; qint64 ms = 0; bool manual = false, needed = false; };   // needed: a needed-DXCC station calling CQ (the hunt), not calling us   // manual: queued by hand (double-click during a QSO), not because it called us          // info: the callbook text, tag: 0 NEW / 1 new band-mode / 2 worked, 3..9 fireside::award tags (as on the decoder lines)
     QHash<QString, QString> info_by_call_; QHash<QString, int> tag_by_call_;
     QFrame* callers_ = nullptr; QVBoxLayout* queue_rows_ = nullptr; QLabel* queue_title_ = nullptr; std::function<bool()> qso_active_; bool qsoActiveNow() const { return qso_active_ && qso_active_(); } QWidget* dec_left_ = nullptr; QList<Caller> caller_list_; std::function<qint64()> callers_now_;
-    std::function<bool(const QString&)> needed_fn_; QHash<QString, qint64> needed_rest_; QSet<QString> needed_seen_, hunted_done_;
+    std::function<int(const QString&)> needed_fn_; QHash<QString, int> hunt_kind_; QString hunt_band_; int needLimit(const QString& call) const { return hunt_kind_.value(call, 1) == 2 ? 2 : 1; } QString doneKey(const QString& call) const { return hunt_kind_.value(call, 1) == 2 ? call + "|" + hunt_band_ : call; } /* a new-band station may have been worked on other bands: only this band and mode counts */ QHash<QString, qint64> needed_rest_; QSet<QString> needed_seen_, hunted_done_;
     void queueNeeded(const QString& call, const QString& line, bool unchecked = false);
     QSet<QString> needed_unknown_;   // the log said it cannot answer for this call (no Wavelog, or down): the next hunt look goes ahead unchecked
     QHash<QString, std::vector<fireside::qsonotes::Line>> qso_lines_; QHash<QString, fireside::qsonotes::Line> last_cq_;   // the log's notes: messages to me from each station, and ours to them; their last CQ
@@ -316,6 +317,6 @@ private:
     QWidget* fm_box_ = nullptr; QComboBox *fm_dev_ = nullptr, *fm_tsq_ = nullptr, *fm_ttone_ = nullptr, *fm_rpt_ = nullptr; QSpinBox* fm_shift_ = nullptr; QPushButton* fm_rev_ = nullptr; double rev_shift_hz_ = 0;
     void buildFmControls(QVBoxLayout* col); void leaveReverse(); Memory currentMemory(const QString& name) const; void applyFmMemory(const Memory& m);
     void clickOffset(double off); void pickDecoderTone(double audio_hz); void updateDecoderMarks();   // 2026-12-12: a click in the passband picks the CW / PSK31 / RTTY signal
-    std::shared_ptr<std::atomic<double>> rtty_mark_ = std::make_shared<std::atomic<double>>(0.0); double rtty_pin_ = 0;   // where the RTTY decoder listens (0 = looking); the picked tone (0 = anywhere)
+    std::shared_ptr<std::atomic<double>> rtty_mark_ = std::make_shared<std::atomic<double>>(0.0); double rtty_pin_ = 0; QCheckBox* rtty_auto_ = nullptr;   // where the RTTY decoder listens (0 = looking); the picked tone (0 = anywhere)
     void loadSettings(); void refreshMemoryCombo(); void rebuildDecoder(); void outputControlsChanged(); void forgetLiveDevice();
 };

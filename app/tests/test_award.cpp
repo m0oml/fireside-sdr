@@ -65,3 +65,12 @@ TEST(confirmed_dxcc_counts_lotw_and_cards_only_and_the_rest_is_needed) {
     CHECK(c.needed("JA1ABC")); CHECK(c.needed("EA8/DL9XX"));                                  // Canary Islands, not Germany
     CHECK(!c.needed("0J0BQR")); CHECK(!c.needed("G4ABC/MM"));                                 // no entity: never "needed"
 }
+TEST(confirmed_dxcc_by_band_for_the_new_band_hunt) {
+    award::ConfirmedDxcc c; c.add("DL2AL", "20M"); c.add("F5XYZ", "40m"); c.add("G4ABC");   // a QSO with no band still confirms the entity
+    CHECK(!c.needed_on_band("DL9XX", "20m")); CHECK(c.needed_on_band("DL9XX", "40m"));     // ADIF band case does not matter
+    CHECK(c.needed_on_band("F4ABC", "20m")); CHECK(!c.needed_on_band("F4ABC", "40m"));
+    CHECK(c.needed_on_band("JA1ABC", "20m"));                                               // not confirmed at all: needed on every band too
+    CHECK(c.needed_on_band("G4XYZ", "20m")); CHECK(!c.needed("G4XYZ"));                     // confirmed, band unknown: not counted for any band
+    CHECK(!c.needed_on_band("DL9XX", "")); CHECK(c.has_bands());
+    award::ConfirmedDxcc nb; nb.add("DL2AL"); CHECK(!nb.has_bands());                                                   // outside the bands: never
+}

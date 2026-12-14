@@ -23,13 +23,13 @@ std::string norm_band(const std::string& band) { std::string o; for (char c : ba
 void WorkedIndex::clear() { *this = WorkedIndex(); }
 void WorkedIndex::add(const std::string& call, const std::string& band_in, const std::string& grid, bool count) {
     if (count) ++qsos_; const std::string band = norm_band(band_in);
-    const decode::Entity e = decode::dxcc_entity(call);
+    const decode::Entity e = decode::dxcc_entity(call, grid4(grid));
     if (e.ok) { dxcc_.insert(e.dxcc); dxcc_band_.insert({e.dxcc, band}); cont_.insert(e.cont); cq_.insert(e.cq); itu_.insert(e.itu); }
     const std::string g = grid4(grid); if (!g.empty()) { grid_.insert(g); grid_band_.insert({g, band}); }
 }
 int WorkedIndex::tag(const std::string& call, const std::string& band_in, const std::string& grid, const Options& o) const {
     const std::string band = norm_band(band_in);
-    const decode::Entity e = decode::dxcc_entity(call); const std::string g = grid4(grid);
+    const std::string g = grid4(grid); const decode::Entity e = decode::dxcc_entity(call, g);
     if (e.ok) {
         if (o.dxcc && !dxcc_.count(e.dxcc)) return kNewDxcc;
         if (o.dxcc_band && !dxcc_band_.count({e.dxcc, band})) return kNewDxccBand;
@@ -44,12 +44,12 @@ int WorkedIndex::tag(const std::string& call, const std::string& band_in, const 
     return kNone;
 }
 bool qsl_received(const std::string& flag) { return flag == "Y" || flag == "y"; }
-void ConfirmedDxcc::add(const std::string& call, const std::string& band) {
-    const decode::Entity e = decode::dxcc_entity(call); if (!e.ok) return;
+void ConfirmedDxcc::add(const std::string& call, const std::string& band, const std::string& grid) {
+    const decode::Entity e = decode::dxcc_entity(call, grid4(grid)); if (!e.ok) return;
     dxcc_.insert(e.dxcc); if (!band.empty()) band_.insert({e.dxcc, norm_band(band)});
 }
-bool ConfirmedDxcc::needed_on_band(const std::string& call, const std::string& band) const {
-    const decode::Entity e = decode::dxcc_entity(call); return e.ok && !band.empty() && !band_.count({e.dxcc, norm_band(band)});
+bool ConfirmedDxcc::needed_on_band(const std::string& call, const std::string& band, const std::string& grid) const {
+    const decode::Entity e = decode::dxcc_entity(call, grid4(grid)); return e.ok && !band.empty() && !band_.count({e.dxcc, norm_band(band)});
 }
-bool ConfirmedDxcc::needed(const std::string& call) const { const decode::Entity e = decode::dxcc_entity(call); return e.ok && !dxcc_.count(e.dxcc); }
+bool ConfirmedDxcc::needed(const std::string& call, const std::string& grid) const { const decode::Entity e = decode::dxcc_entity(call, grid4(grid)); return e.ok && !dxcc_.count(e.dxcc); }
 }  // namespace fireside::award

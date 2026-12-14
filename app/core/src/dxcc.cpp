@@ -1,4 +1,5 @@
 #include "fireside/dxcc.h"
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -55,6 +56,23 @@ Entity dxcc_entity(const std::string& in) {
     out = {true, e->dxcc, e->cont, e->cq, e->itu}; return out;
 }
 namespace {
+const DxccEntry* entity_position(const std::string& dxcc) { for (const auto& e : kTable) if (dxcc == e.dxcc) return &e; return nullptr; }
+double km_between(double la1, double lo1, double la2, double lo2) {
+    const double r = 3.14159265358979 / 180, a = std::sin((la2 - la1) * r / 2), b = std::sin((lo2 - lo1) * r / 2);
+    return 2 * 6371 * std::asin(std::min(1.0, std::sqrt(a * a + std::cos(la1 * r) * std::cos(la2 * r) * b * b)));
+}
+}  // namespace
+Entity dxcc_entity(const std::string& in, const std::string& grid) {
+    const Entity e = dxcc_entity(in); double la, lo;
+    if (!e.ok || grid.size() < 4 || !grid4_center(grid.substr(0, 4), la, lo)) return e;
+    std::string call; for (char ch : in) call += char(std::toupper(static_cast<unsigned char>(ch)));
+    if (call.find('/') != std::string::npos || !exact_index().count(call)) return e;                     // only a plain call that is an exact entry
+    const DxccEntry* pre = dxcc_lookup(call); const DxccEntry* ex = entity_position(e.dxcc);
+    if (!pre || !ex || e.dxcc == pre->dxcc) return e;
+    if (km_between(la, lo, pre->lat, pre->lon) < km_between(la, lo, ex->lat, ex->lon)) return {true, pre->dxcc, pre->cont, pre->cq, pre->itu};
+    return e;
+}
+namespace {
 bool callsign_shaped(const std::string& w) {                       // WSJT-X's callok: the call-area digit 2nd or 3rd, a letter before it, letters after it
     const int n = int(w.size()); if (n < 3) return false;
     int i0 = -1; for (int i = n - 1; i >= 0; --i) if (std::isdigit(static_cast<unsigned char>(w[size_t(i)]))) { i0 = i; break; }
@@ -65,6 +83,27 @@ bool callsign_shaped(const std::string& w) {                       // WSJT-X's c
     return true;
 }
 }  // namespace
+bool callsign_plausible(const std::string& in) {
+    std::string call; for (char ch : in) call += char(std::toupper(static_cast<unsigned char>(ch)));
+    if (call.size() < 3 || call.size() > 13 || call[0] == '<') return false;
+    std::vector<std::string> parts; { size_t a = 0; for (;;) { const size_t b = call.find('/', a); parts.push_back(call.substr(a, b - a)); if (b == std::string::npos) break; a = b + 1; } }
+    if (parts.size() > 3) return false;
+    size_t base = 0; for (size_t i = 0; i < parts.size(); ++i) { if (parts[i].empty()) return false; if (parts[i].size() > parts[base].size()) base = i; }
+    const std::string& b = parts[base];
+    for (char ch : b) if (!std::isalnum(static_cast<unsigned char>(ch))) return false;
+    if (b.size() > 7) return false;
+    size_t d = b.size(); while (d > 0 && !std::isdigit(static_cast<unsigned char>(b[d - 1]))) --d;      // d-1: the call-area digit (the last one)
+    if (d < 2 || d > 4 || b.size() - d < 1 || b.size() - d > 4) return false;                          // 2nd to 4th character (3DA0AB), then 1..4 letters
+    bool letter = false; for (size_t i = 0; i + 1 < d; ++i) letter = letter || std::isalpha(static_cast<unsigned char>(b[i])); if (!letter) return false;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i == base) continue; const std::string& p = parts[i];
+        static const char* kSuffix[] = {"P", "M", "QRP", "MM", "AM", "A", "B", "LH"};
+        bool ok = p.size() == 1 && std::isdigit(static_cast<unsigned char>(p[0])); for (const char* s : kSuffix) ok = ok || p == s;
+        if (!ok) { bool letter = false, alnum = p.size() <= 4; for (char ch : p) { alnum = alnum && std::isalnum(static_cast<unsigned char>(ch)); letter = letter || std::isalpha(static_cast<unsigned char>(ch)); } ok = alnum && letter; }
+        if (!ok) return false;
+    }
+    return callsign_prefix_known(call) && dxcc_entity(call).ok;
+}
 bool callsign_prefix_known(const std::string& in) {
     if (in.empty() || in[0] == '<') return true;                                                      // a hashed call: nothing to check
     std::string call; for (char ch : in) call += char(std::toupper(static_cast<unsigned char>(ch)));

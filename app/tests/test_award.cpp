@@ -74,3 +74,17 @@ TEST(confirmed_dxcc_by_band_for_the_new_band_hunt) {
     CHECK(!c.needed_on_band("DL9XX", "")); CHECK(c.has_bands());
     award::ConfirmedDxcc nb; nb.add("DL2AL"); CHECK(!nb.has_bands());                                                   // outside the bands: never
 }
+TEST(an_exact_cty_entry_gives_way_to_the_grid_sent_on_air) {   // 2026-12-13: EA4HUK (cty.dat: Ceuta & Melilla) in IN80, Madrid, hunted as a new band
+    CHECK_EQ(decode::dxcc_entity("EA4HUK").dxcc, std::string("Ceuta & Melilla"));                   // no grid: cty.dat as it is
+    CHECK_EQ(decode::dxcc_entity("EA4HUK", "IN80").dxcc, std::string("Spain"));                     // at home in Madrid
+    CHECK_EQ(decode::dxcc_entity("EA4HUK", "IM75").dxcc, std::string("Ceuta & Melilla"));           // operating from Ceuta
+    CHECK_EQ(decode::dxcc_entity("EA5ASQ", "IM75").dxcc, std::string("Spain"));                      // an ordinary call: the grid never moves it
+    award::ConfirmedDxcc c; c.add("EA5ASQ", "20m");
+    CHECK(!c.needed_on_band("EA4HUK", "20m", "IN80")); CHECK(c.needed_on_band("EA4HUK", "20m", "IM75"));
+}
+TEST(the_hunt_only_takes_plausible_callsigns) {
+    for (const char* ok : {"7Q7AB", "EA4HUK", "G4ABC/P", "EA8/G4ABC", "G4ABC/EA8", "K1ABC/7", "VP2V/K1ABC", "M0OML", "3DA0AB", "JA1ABC/QRP", "KG4AB"})
+        { if (!decode::callsign_plausible(ok)) std::printf("  refused %s\n", ok); CHECK(decode::callsign_plausible(ok)); }
+    for (const char* bad : {"7Q05SYS10S/", "7Q05SYS10S", "G4ABC/", "/G4ABC", "GB2025ABC", "0J0BQR", "A1", "<...>", "K1ABCDE", "G4ABC/P/P/P"})
+        { if (decode::callsign_plausible(bad)) std::printf("  took %s\n", bad); CHECK(!decode::callsign_plausible(bad)); }
+}

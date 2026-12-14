@@ -112,6 +112,8 @@ int main(int argc, char** argv) {
                 else if (p.contains("/api/v2/token")) body = "{\"data\":{\"owner\":\"M0OML\",\"scopes\":[\"qso:write\",\"lookup:read\",\"radio:write\"]}}";
                 else if (p.contains("/api/v2/station")) body = "{\"data\":[{\"id\":3,\"callsign\":\"M0OML\",\"gridsquare\":\"IO92AR\"}]}";
                 else if (p.contains("/api/v2/lookup") && (p.contains("JA1ABC") || p.contains("VK3ABC") || p.contains("VK2ABC"))) body = "{\"data\":{\"call_worked\":false,\"call_worked_band\":false,\"call_worked_band_mode\":false}}";   // the hunt's needed stations: never worked
+                else if (p.contains("/api/v2/lookup") && p.contains("VK4ABC")) body = "{\"data\":{\"call_worked\":false,\"call_worked_band\":false,\"call_worked_band_mode\":false,\"dxcc_confirmed\":true,\"dxcc_confirmed_on_band\":false}}";   // never worked, but Wavelog has its country confirmed
+                else if (p.contains("/api/v2/lookup") && p.contains("F5NEW")) body = "{\"data\":{\"call_worked\":false,\"call_worked_band\":false,\"call_worked_band_mode\":false,\"dxcc_confirmed\":true,\"dxcc_confirmed_on_band\":true}}";   // its country confirmed on this band in Wavelog
                 else if (p.contains("/api/v2/lookup")) body = "{\"data\":{\"dxcc\":\"FEDERAL REPUBLIC OF GERMANY\",\"call_worked\":true,\"call_worked_band\":true,\"call_worked_band_mode\":false,\"dxcc_confirmed\":true,\"callbook\":{\"name\":\"Klaus Meyer\",\"gridsquare\":\"JO62\",\"city\":\"Hamburg\",\"email\":\"secret@example.com\"}}}";
                 else if (p.contains("/api/v2/qso") && p.contains("callsign=S57LU") && rl[0] == "GET")       // the repeat-QSO check: the entry logged two minutes ago
                     body = QString("{\"data\":[{\"id\":77,\"call\":\"S57LU\",\"band\":\"40m\",\"mode\":\"FT8\",\"qso_date\":\"%1\"}],\"meta\":{\"total\":1}}")
@@ -204,6 +206,7 @@ int main(int argc, char** argv) {
                 r->addDecodedText("094700  -12  0.2 1500 ~  CQ F4WKB JN18\n");                                       // worked before, but not on this band and mode (the fake log says so)
                 step("hunt: new band: a station worked only on other bands is queued, and says why", waitFor([&] { return r->isNeededCaller("F4WKB"); }) && r->callersText().contains("DXCC new band (20m)"));
                 r->endQso("F4WKB", true); clk += 20 * 60000; r->addDecodedText("101700  -12  0.2 1500 ~  CQ F4WKB JN18\n"); step("hunt: new band: worked on this band: not hunted again", !r->callersText().contains("F4WKB"));
+                r->addDecodedText("101730  -12  0.2 1500 ~  CQ F5NEW JN18\n"); QTest::qWait(5500) /* past the 5 s no-answer fallback: refused, not just waiting */; step("hunt: new band: Wavelog says the country is confirmed on this band: not hunted", !r->callersText().contains("F5NEW"));
                 lp->setHuntBand(false); step("hunt: new band untick: France not needed", !lp->dxccNeedKind("F4ABC"));
                 r->clearCallers(); r->forgetHunted();
                 r->clearCallers(); r->forgetHunted(); r->clearDecoded();
@@ -227,6 +230,7 @@ int main(int argc, char** argv) {
                 r->addDecodedText("100530  -12  0.2 1100 ~  CQ VK3ABC QF22\n"); r->endQso("VK3ABC", true); clk += 20 * 60000;
                 r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK3ABC QF22\n"); step("hunt: worked: not hunted again this session", !r->callersText().contains("VK3ABC"));
                 r->addDecodedText("102530  -12  0.2 1100 ~  CQ VK2ABC QF56\n"); step("hunt: another station from the same unconfirmed country still is (once the log says it is not worked)", waitFor([&] { return r->isNeededCaller("VK2ABC"); }));
+                r->addDecodedText("102540  -12  0.2 1100 ~  CQ VK4ABC QG62\n"); QTest::qWait(5500); step("hunt: Wavelog says the country is confirmed (the confirmed list did not): not hunted", !r->callersText().contains("VK4ABC"));
                 lp->setHunt(false); r->addDecodedText("102545  -12  0.2 1300 ~  CQ ZL1ABC RF72\n"); step("hunt: untick: nothing more is queued", !r->callersText().contains("ZL1ABC"));
                 r->clearCallers(); r->forgetHunted(); }
             r->clearDecoded();

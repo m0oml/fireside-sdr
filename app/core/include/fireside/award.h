@@ -37,9 +37,9 @@ bool qsl_received(const std::string& flag);    // ADIF QSL_RCVD / LOTW_QSL_RCVD:
 class ConfirmedDxcc {
 public:
     void clear() { dxcc_.clear(); band_.clear(); }
-    void add(const std::string& call, const std::string& band = "");   // one confirmed QSO (band: its ADIF band, "" when not known)
-    bool needed(const std::string& call) const;
-    bool needed_on_band(const std::string& call, const std::string& band) const;   // the entity is not confirmed on this band (also true when not confirmed at all)
+    void add(const std::string& call, const std::string& band = "", const std::string& grid = "");   // one confirmed QSO (band: its ADIF band, grid: their locator; "" when not known)
+    bool needed(const std::string& call, const std::string& grid = "") const;   // grid: the one sent on air, for cty.dat exact entries (dxcc.h)
+    bool needed_on_band(const std::string& call, const std::string& band, const std::string& grid = "") const;   // the entity is not confirmed on this band (also true when not confirmed at all)
     size_t count() const { return dxcc_.size(); }
     bool has_bands() const { return !band_.empty(); }   // false: no confirmed QSO came with a band, so the by-band answer means nothing
 private:

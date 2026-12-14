@@ -102,7 +102,7 @@ LogPanel::LogPanel(ReceiverPanel* rx, QWidget* parent) : QWidget(parent), rx_(rx
         hunt_ = new QCheckBox("Hunt needed DXCC (not confirmed by LoTW or card)");
         hunt_->setToolTip("A station calling CQ from a country you have no LoTW or card confirmation for goes to the top of the FT8/FT4 queue.\n"
                           "Auto sequence calls it next (when a QSO ends, or straight away while you are calling CQ): 4 tries, then it rests for 30 minutes.\n"
-                          "Never breaks into a QSO. Needs the API v1 key on the connection card. The confirmations are read at start-up and every 3 hours.");
+                          "Never breaks into a QSO. Needs the API v1 key on the connection card. The confirmations are read at start-up and every hour.");
         hunt_->setChecked(qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS") ? true : QSettings("fireside", "log").value("hunt_dxcc", true).toBool());
         connect(hunt_, &QCheckBox::toggled, this, [this](bool v) { if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QSettings("fireside", "log").setValue("hunt_dxcc", v); });
         hunt_band_ = new QCheckBox("Hunt DXCC new band (not confirmed on the band you are on)");
@@ -161,7 +161,7 @@ LogPanel::LogPanel(ReceiverPanel* rx, QWidget* parent) : QWidget(parent), rx_(rx
       connect(station_, &QSpinBox::valueChanged, this, [this, st] { if (!loading_) st->start(); });
       if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QTimer::singleShot(1000, this, [this] { fetchStation(); }); }   // the profile's call / grid at start-up
     recent_timer_ = new QTimer(this); recent_timer_->setInterval(5 * 60 * 1000); connect(recent_timer_, &QTimer::timeout, this, [this] { refreshFromWavelog(); }); recent_timer_->start(); QTimer::singleShot(800, this, [this] { refreshFromWavelog(); });
-    { auto* ct = new QTimer(this); ct->setInterval(3 * 60 * 60 * 1000); connect(ct, &QTimer::timeout, this, [this] { loadConfirmed(); }); ct->start();   // confirmations: every 3 hours (user 2026-11-29)
+    { auto* ct = new QTimer(this); ct->setInterval(60 * 60 * 1000); connect(ct, &QTimer::timeout, this, [this] { loadConfirmed(); }); ct->start();   // confirmations: every hour (user 2026-12-14; was 3 hours), only the confirmed QSOs (about half the log)
       if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QTimer::singleShot(4000, this, [this] { loadConfirmed(); }); }
     { auto* it = new QTimer(this); it->setInterval(10 * 60 * 1000); connect(it, &QTimer::timeout, this, [this] { loadWorkedIndex(); }); it->start();
       if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QTimer::singleShot(1500, this, [this] { loadWorkedIndex(); }); }
@@ -555,7 +555,7 @@ void LogPanel::checkWorked(const QString& callIn) {
     const QString call = callIn.trimmed().toUpper();
     if (!configured() || !valid_call(call.toStdString()) || call == my_call_->text().toUpper()) { emit callWorked(call, -1); return; }   // no answer will come: "unknown" now (the hunt does not wait)
     const QString key = call + "|" + QString::fromStdString(band_for_hz(rx_->dialHz())) + "|" + currentMode();
-    const auto it = worked_cache_.constFind(key); if (it != worked_cache_.constEnd()) { emitWorked(call, it.value()); return; }
+    const auto it = worked_cache_.constFind(key); if (it != worked_cache_.constEnd()) { emitWorked(call, it.value() % 10, it.value() / 10 - 1); return; }
     if (!worked_queue_.contains(key) && worked_queue_.size() < 40) worked_queue_ << key;
     pumpWorked();
 }
@@ -568,15 +568,16 @@ void LogPanel::pumpWorked() {
         if (r->error() == QNetworkReply::NoError) {
             const QJsonObject d = QJsonDocument::fromJson(r->readAll()).object().value("data").toObject();
             const int st = !d.value("call_worked").toBool() ? 0 : !d.value("call_worked_band_mode").toBool() ? 1 : 2;
-            worked_cache_.insert(key, st); emitWorked(p[0], st);
+            const int conf = !d.contains("dxcc_confirmed") ? -1 : d.value("dxcc_confirmed_on_band").toBool() ? 2 : d.value("dxcc_confirmed").toBool() ? 1 : 0;   // Wavelog's own country and confirmations: the hunt's last word (user 2026-12-14)
+            worked_cache_.insert(key, st + 10 * (conf + 1)); emitWorked(p[0], st, conf);
         } else emit callWorked(p[0], -1);                                                                         // Wavelog unreachable: "unknown", so the hunt goes ahead
         QTimer::singleShot(250, this, [this] { worked_busy_ = false; pumpWorked(); });                              // gentle on the server: at most four lookups a second
     });
 }
-void LogPanel::emitWorked(const QString& call, int st) {
+void LogPanel::emitWorked(const QString& call, int st, int conf) {
     const int a = index_ready_ ? index_.tag(call.toStdString(), band_for_hz(rx_->dialHz()), rx_->heardGrid(call).toStdString(), hl_) : fireside::award::kNone;
     emit workedKnown(call, a != fireside::award::kNone ? a : st);
-    emit callWorked(call, st);
+    emit callConfirmed(call, conf); emit callWorked(call, st);
 }
 // ---------------------------------------------------------------- the whole log, for the new DXCC / grid tags: built aside and swapped in only when every page has arrived
 void LogPanel::loadWorkedIndex() {
@@ -612,8 +613,8 @@ void LogPanel::loadConfirmed() {
     if (conf_busy_) return; conf_busy_ = true;
     QNetworkRequest r(QUrl(QString::fromStdString(base) + "/index.php/api/get_contacts_adif"));
     r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json"); r.setRawHeader("Accept", "application/json"); r.setTransferTimeout(60000);
-    QJsonObject b; b["key"] = key; b["station_id"] = station_->value(); b["fetchfromid"] = 0; b["output_format"] = "json";
-    b["fields"] = QJsonArray{"CALL", "DXCC", "BAND", "LOTW_QSL_RCVD", "QSL_RCVD"};
+    QJsonObject b; b["key"] = key; b["station_id"] = station_->value(); b["fetchfromid"] = 0; b["output_format"] = "json"; b["qsl_filter"] = QJsonArray{"lotw", "qsl"};   /* only QSOs confirmed by LoTW or card: half the download (checked 2026-12-14: same set, 86 KB not 171 KB); the flags are still checked below */
+    b["fields"] = QJsonArray{"CALL", "DXCC", "BAND", "GRIDSQUARE", "LOTW_QSL_RCVD", "QSL_RCVD"};
     auto* rep = net_->post(r, QJsonDocument(b).toJson(QJsonDocument::Compact));
     connect(rep, &QNetworkReply::finished, this, [this, rep] {
         rep->deleteLater(); conf_busy_ = false;
@@ -625,8 +626,8 @@ void LogPanel::loadConfirmed() {
             return;
         }
         fireside::award::ConfirmedDxcc c; int n = 0;
-        auto take = [&](const QString& call, const QString& band, const QString& lotw, const QString& card) { ++n; if (fireside::award::qsl_received(lotw.trimmed().toStdString()) || fireside::award::qsl_received(card.trimmed().toStdString())) c.add(call.trimmed().toStdString(), band.trimmed().toStdString()); };
-        if (o.contains("qsos")) for (const auto& x : o.value("qsos").toArray()) { const QJsonObject q = x.toObject(); take(q.value("CALL").toString(), q.value("BAND").toString(), q.value("LOTW_QSL_RCVD").toString(), q.value("QSL_RCVD").toString()); }
+        auto take = [&](const QString& call, const QString& band, const QString& grid, const QString& lotw, const QString& card) { ++n; if (fireside::award::qsl_received(lotw.trimmed().toStdString()) || fireside::award::qsl_received(card.trimmed().toStdString())) c.add(call.trimmed().toStdString(), band.trimmed().toStdString(), grid.trimmed().toStdString()); };
+        if (o.contains("qsos")) for (const auto& x : o.value("qsos").toArray()) { const QJsonObject q = x.toObject(); take(q.value("CALL").toString(), q.value("BAND").toString(), q.value("GRIDSQUARE").toString(), q.value("LOTW_QSL_RCVD").toString(), q.value("QSL_RCVD").toString()); }
         else if (o.value("adif").isString()) {                                        // an older Wavelog that ignores output_format: read the ADIF
             const std::string adif = o.value("adif").toString().toStdString(); size_t pos = 0;
             auto field = [](const std::string& rec, const char* name) { std::string lo = rec; for (auto& ch : lo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
@@ -635,7 +636,7 @@ void LogPanel::loadConfirmed() {
             std::string low = adif; for (auto& ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
             for (;;) { const size_t e = low.find("<eor>", pos); if (e == std::string::npos) break;
                 const std::string rec = adif.substr(pos, e - pos); pos = e + 5; const std::string call = field(rec, "call"); if (call.empty()) continue;
-                take(QString::fromStdString(call), QString::fromStdString(field(rec, "band")), QString::fromStdString(field(rec, "lotw_qsl_rcvd")), QString::fromStdString(field(rec, "qsl_rcvd"))); }
+                take(QString::fromStdString(call), QString::fromStdString(field(rec, "band")), QString::fromStdString(field(rec, "gridsquare")), QString::fromStdString(field(rec, "lotw_qsl_rcvd")), QString::fromStdString(field(rec, "qsl_rcvd"))); }
         }
         confirmed_ = c; conf_ready_ = true;
         conf_state_->setText(QString("Confirmations read %1 UTC: %2 DXCC entities confirmed (LoTW or card) in %3 QSOs%4").arg(QDateTime::currentDateTimeUtc().toString("HH:mm")).arg(c.count()).arg(n).arg(c.count() && !c.has_bands() ? QString("; no bands came with them, so no new-band hunt") : QString()));
@@ -645,9 +646,9 @@ QString LogPanel::confirmedStatus() const { return conf_state_ ? conf_state_->te
 void LogPanel::setHunt(bool on) { if (hunt_) hunt_->setChecked(on); }
 void LogPanel::setV1Key(const QString& key) { if (v1_key_) v1_key_->setText(key); }
 int LogPanel::dxccNeedKind(const QString& call) const {
-    if (!conf_ready_) return 0; const std::string c = call.toStdString();
-    if (hunt_ && hunt_->isChecked() && confirmed_.needed(c)) return 1;
-    if (hunt_band_ && hunt_band_->isChecked() && confirmed_.has_bands() && confirmed_.needed_on_band(c, band_for_hz(rx_->dialHz()))) return 2;
+    if (!conf_ready_) return 0; const std::string c = call.toStdString(), g = rx_->heardGrid(call).toStdString();   // the grid they sent: where they are now
+    if (hunt_ && hunt_->isChecked() && confirmed_.needed(c, g)) return 1;
+    if (hunt_band_ && hunt_band_->isChecked() && confirmed_.has_bands() && confirmed_.needed_on_band(c, band_for_hz(rx_->dialHz()), g)) return 2;
     return 0;
 }
 void LogPanel::setHuntBand(bool on) { if (hunt_band_) hunt_band_->setChecked(on); }

@@ -78,6 +78,7 @@ public:
     void saveSettings();                                                      // station id, radio name; the token goes to a 0600 file, never to QSettings
 signals:
     void statusChanged(const QString&);
+    void callConfirmed(const QString& call, int conf);                        // the same lookup, Wavelog's own DXCC confirmation: -1 not said, 0 not confirmed, 1 confirmed on another band, 2 on this band (sent just before callWorked)
     void callWorked(const QString& call, int state);                          // the same lookup, never outranked by an award tag: 0 never worked, 1 worked on another band/mode, 2 on this one (the hunt skips worked stations)
     void workedKnown(const QString& call, int state);                         // 0 = new callsign, 1 = worked, but not on this band and mode, 2 = already worked on this band and mode; 3..9: fireside::award::Tag (new DXCC, grid...), which outranks 0..2
     void activeChanged(bool open);                                            // the large log form opened / closed
@@ -92,12 +93,12 @@ private:
     void showLastRows(const QList<QStringList>& rows, const QString& source);
     QTimer* recent_timer_ = nullptr; bool wavelog_recent_ok_ = false;
     void pumpWorked();
-    void emitWorked(const QString& call, int state);    // the worked-before state, or the award tag when the log index has one
+    void emitWorked(const QString& call, int state, int conf = -1);    // the worked-before state, or the award tag when the log index has one
     struct IndexLoad { fireside::award::WorkedIndex idx; long long since = 0, max_id = 0; };
     void fetchIndexPage(int page, std::shared_ptr<IndexLoad> load);
     fireside::award::ConfirmedDxcc confirmed_; bool conf_ready_ = false, conf_busy_ = false; QCheckBox* hunt_ = nullptr; QCheckBox* hunt_band_ = nullptr; QLabel* conf_state_ = nullptr; QLineEdit* v1_key_ = nullptr;
     fireside::award::WorkedIndex index_; long long index_max_id_ = 0; bool index_ready_ = false, index_busy_ = false; fireside::award::Options hl_; QLabel* hl_state_ = nullptr;
-    QHash<QString, int> worked_cache_; QStringList worked_queue_; bool worked_busy_ = false;
+    QHash<QString, int> worked_cache_; /* state + 10 * (conf + 1) */ QStringList worked_queue_; bool worked_busy_ = false;
     QNetworkReply* post(const QString& path, const QByteArray& body);
     QNetworkReply* get(const QString& path);
     void setStatus(const QString& s);

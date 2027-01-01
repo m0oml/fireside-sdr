@@ -53,9 +53,7 @@ LogPanel::LogPanel(ReceiverPanel* rx, QWidget* parent) : QWidget(parent), rx_(rx
     my_call_ = new QLineEdit; my_call_->setReadOnly(true); my_grid_ = new QLineEdit; my_grid_->setReadOnly(true);
     auto* test = new QPushButton("Test connection"); state_ = new QLabel("Not configured"); state_->setObjectName("muted");
     auto* srow = new QHBoxLayout; srow->addWidget(station_); srow->addWidget(station_box_, 1);
-    v1_key_ = new QLineEdit; v1_key_->setEchoMode(QLineEdit::Password); v1_key_->setPlaceholderText("API v1 key, read-only is enough (optional)");
-    v1_key_->setToolTip("Only for the needed-DXCC hunt: Wavelog's API v2 does not say which QSOs are confirmed, its v1 ADIF export does.\nKept with the token in ~/.config/fireside/wavelog.env (readable only by you).");
-    addRow("Server", url_); addRow("Token", token_); addRow("v1 key", v1_key_); { auto* w = new QWidget; srow->setContentsMargins(0, 0, 0, 0); w->setLayout(srow); addRow("Station profile", w); }
+    addRow("Server", url_); addRow("Token", token_); { auto* w = new QWidget; srow->setContentsMargins(0, 0, 0, 0); w->setLayout(srow); addRow("Station profile", w); }
     auto* trow = new QHBoxLayout; trow->addWidget(test); trow->addWidget(state_, 1); cf->addLayout(trow, crow++, 1); cf->setColumnStretch(1, 1);
     // ---- radio push
     radio_name_ = new QLineEdit("FLEX-5000A"); push_ = new QCheckBox("Send frequency, mode and power to Wavelog");
@@ -102,7 +100,7 @@ LogPanel::LogPanel(ReceiverPanel* rx, QWidget* parent) : QWidget(parent), rx_(rx
         hunt_ = new QCheckBox("Hunt needed DXCC (not confirmed by LoTW or card)");
         hunt_->setToolTip("A station calling CQ from a country you have no LoTW or card confirmation for goes to the top of the FT8/FT4 queue.\n"
                           "Auto sequence calls it next (when a QSO ends, or straight away while you are calling CQ): 4 tries, then it rests for 30 minutes.\n"
-                          "Never breaks into a QSO. Needs the API v1 key on the connection card. The confirmations are read at start-up and every hour.");
+                          "Never breaks into a QSO. Needs the confirmation:read scope on the token. Confirmations are read at start-up, new ones every 5 minutes.");
         hunt_->setChecked(qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS") ? true : QSettings("fireside", "log").value("hunt_dxcc", true).toBool());
         connect(hunt_, &QCheckBox::toggled, this, [this](bool v) { if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QSettings("fireside", "log").setValue("hunt_dxcc", v); });
         hunt_band_ = new QCheckBox("Hunt DXCC new band (not confirmed on the band you are on)");
@@ -161,7 +159,7 @@ LogPanel::LogPanel(ReceiverPanel* rx, QWidget* parent) : QWidget(parent), rx_(rx
       connect(station_, &QSpinBox::valueChanged, this, [this, st] { if (!loading_) st->start(); });
       if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QTimer::singleShot(1000, this, [this] { fetchStation(); }); }   // the profile's call / grid at start-up
     recent_timer_ = new QTimer(this); recent_timer_->setInterval(5 * 60 * 1000); connect(recent_timer_, &QTimer::timeout, this, [this] { refreshFromWavelog(); }); recent_timer_->start(); QTimer::singleShot(800, this, [this] { refreshFromWavelog(); });
-    { auto* ct = new QTimer(this); ct->setInterval(60 * 60 * 1000); connect(ct, &QTimer::timeout, this, [this] { loadConfirmed(); }); ct->start();   // confirmations: every hour (user 2026-12-14; was 3 hours), only the confirmed QSOs (about half the log)
+    { auto* ct = new QTimer(this); ct->setInterval(5 * 60 * 1000); connect(ct, &QTimer::timeout, this, [this] { loadConfirmed(); }); ct->start();   // confirmations: only the new ones, so often is cheap
       if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QTimer::singleShot(4000, this, [this] { loadConfirmed(); }); }
     { auto* it = new QTimer(this); it->setInterval(10 * 60 * 1000); connect(it, &QTimer::timeout, this, [this] { loadWorkedIndex(); }); it->start();
       if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) QTimer::singleShot(1500, this, [this] { loadWorkedIndex(); }); }
@@ -175,7 +173,7 @@ void LogPanel::loadFromFiles() {
     if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS") && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
         for (const QByteArray& l : f.readAll().split('\n')) {
             const int eq = l.indexOf('='); if (eq < 0) continue; const QString k = QString::fromUtf8(l.left(eq)).trimmed(), v = QString::fromUtf8(l.mid(eq + 1)).trimmed();
-            if (k == "WAVELOG_URL") url_->setText(v); else if (k == "WAVELOG_KEY") token_->setText(v); else if (k == "WAVELOG_V1_KEY") v1_key_->setText(v);
+            if (k == "WAVELOG_URL") url_->setText(v); else if (k == "WAVELOG_KEY") token_->setText(v);
         }
     }
     if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) {
@@ -192,14 +190,13 @@ void LogPanel::writeTokenFile() {
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
     f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);                               // before the secret goes in
     f.write(("WAVELOG_URL=" + url_->text().trimmed() + "\nWAVELOG_KEY=" + token_->text().trimmed() + "\n").toUtf8());
-    if (!v1_key_->text().trimmed().isEmpty()) f.write(("WAVELOG_V1_KEY=" + v1_key_->text().trimmed() + "\n").toUtf8());   // kept: rewriting the file must never drop it
 }
 void LogPanel::saveSettings() {
     if (qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) return;
     if (configured()) writeTokenFile();
     QSettings q("fireside", "log"); q.setValue("station", station_->value()); q.setValue("radio", radio_name_->text()); q.setValue("my_call", my_call_->text()); q.setValue("my_grid", my_grid_->text());
 }
-void LogPanel::setServer(const QString& url, const QString& token, int station) { url_->setText(url); token_->setText(token); station_->setValue(station); state_->setText(configured() ? "Configured" : "Not configured"); }
+void LogPanel::setServer(const QString& url, const QString& token, int station) { url_->setText(url); token_->setText(token); station_->setValue(station); state_->setText(configured() ? "Configured" : "Not configured"); conf_full_s_ = 0; }
 bool LogPanel::configured() const { return !wavelog_normalise_base_url(url_->text().toStdString()).empty() && token_->text().trimmed().startsWith("wl2_"); }
 void LogPanel::setLocalDir(const QString& dir) { dir_ = dir; }
 void LogPanel::setQrzCredentials(const QString& user, const QString& password) { qrz_user_->setText(user); qrz_pass_->setText(password); }
@@ -291,7 +288,7 @@ void LogPanel::testConnection() {
         r->deleteLater();
         if (r->error() != QNetworkReply::NoError) { setStatus(failure(r)); return; }
         const QJsonObject d = QJsonDocument::fromJson(r->readAll()).object().value("data").toObject(); QStringList sc; for (const auto& v : d.value("scopes").toArray()) sc << v.toString();
-        QStringList missing; for (const char* need : {"qso:write", "lookup:read"}) if (!sc.contains(need)) missing << need;
+        QStringList missing; for (const char* need : {"qso:write", "lookup:read", "confirmation:read"}) if (!sc.contains(need)) missing << need;
         setStatus(QString("Connected as %1").arg(d.value("owner").toString()) + (missing.isEmpty() ? "" : " (token lacks " + missing.join(", ") + ")"));
         fetchStation();
     });
@@ -605,46 +602,41 @@ void LogPanel::fetchIndexPage(int page, std::shared_ptr<IndexLoad> load) {
     });
 }
 QString LogPanel::highlightStatus() const { return hl_state_->text(); }
-// ---------------------------------------------------------------- confirmed DXCC (for the needed-DXCC hunt): Wavelog API v1 get_contacts_adif, the whole log as JSON with only
-// the fields needed. v2's QSO list carries no QSL-received flags. Read-only; the key goes in the request body (v1), never in a URL or the status text.
+// ---------------------------------------------------------------- confirmed DXCC (for the needed-DXCC hunt): Wavelog API v2 /confirmation, LoTW and paper cards only
+// (eQSL and the rest do not count). The whole list at start-up and once a day (a confirmation can be taken away); in between only those since the last read.
 void LogPanel::loadConfirmed() {
-    const std::string base = wavelog_normalise_base_url(url_->text().toStdString()); const QString key = v1_key_->text().trimmed();
-    if (base.empty() || key.isEmpty()) { conf_state_->setText("Needed-DXCC hunt: add the API v1 key on the connection card"); return; }
+    if (!configured()) { conf_state_->setText("Needed-DXCC hunt: set up the Wavelog connection first"); return; }
     if (conf_busy_) return; conf_busy_ = true;
-    QNetworkRequest r(QUrl(QString::fromStdString(base) + "/index.php/api/get_contacts_adif"));
-    r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json"); r.setRawHeader("Accept", "application/json"); r.setTransferTimeout(60000);
-    QJsonObject b; b["key"] = key; b["station_id"] = station_->value(); b["fetchfromid"] = 0; b["output_format"] = "json"; b["qsl_filter"] = QJsonArray{"lotw", "qsl"};   /* only QSOs confirmed by LoTW or card: half the download (checked 2026-12-14: same set, 86 KB not 171 KB); the flags are still checked below */
-    b["fields"] = QJsonArray{"CALL", "DXCC", "BAND", "GRIDSQUARE", "LOTW_QSL_RCVD", "QSL_RCVD"};
-    auto* rep = net_->post(r, QJsonDocument(b).toJson(QJsonDocument::Compact));
-    connect(rep, &QNetworkReply::finished, this, [this, rep] {
-        rep->deleteLater(); conf_busy_ = false;
-        const QByteArray body = rep->readAll(); const QJsonObject o = QJsonDocument::fromJson(body).object();
-        if (rep->error() != QNetworkReply::NoError || o.value("status").toString() != "successful") {
-            const int code = rep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            conf_state_->setText(QString("Confirmations not read (%1)%2").arg(code == 401 ? QString("Wavelog refused the v1 key") : code ? QString("HTTP %1").arg(code) : rep->errorString(),
-                                                                                conf_ready_ ? ": using the list read earlier" : ": no needed-DXCC hunt until they can be read"));
+    auto load = std::make_shared<ConfLoad>(); load->started = QDateTime::currentSecsSinceEpoch();
+    if (conf_ready_ && conf_full_s_ > 0 && load->started - conf_full_s_ < 24 * 3600) {   // a day of overlap: the server's clock and time zone need not be ours
+        load->dxcc = confirmed_; load->ids = conf_ids_; load->since = QDateTime::fromSecsSinceEpoch(conf_read_s_ - 24 * 3600, QTimeZone::UTC).toString("yyyy-MM-dd");
+    }
+    fetchConfirmedPage(1, load);
+}
+void LogPanel::fetchConfirmedPage(int page, std::shared_ptr<ConfLoad> load) {
+    auto* rep = get(QString::fromStdString(wavelog_confirmation_path(page, load->since.toStdString())));
+    connect(rep, &QNetworkReply::finished, this, [this, rep, page, load] {
+        rep->deleteLater();
+        const QJsonObject o = QJsonDocument::fromJson(rep->readAll()).object();
+        if (rep->error() != QNetworkReply::NoError || !o.value("data").isArray()) {
+            conf_busy_ = false; const int code = rep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            conf_state_->setText(QString("Confirmations not read (%1)%2").arg(code == 403 ? QString("the token lacks confirmation:read") : code == 401 ? QString("Wavelog refused the token") : code ? QString("HTTP %1").arg(code) : rep->errorString(),
+                                                                              conf_ready_ ? ": using the list read earlier" : ": no needed-DXCC hunt until they can be read"));
             return;
         }
-        fireside::award::ConfirmedDxcc c; int n = 0;
-        auto take = [&](const QString& call, const QString& band, const QString& grid, const QString& lotw, const QString& card) { ++n; if (fireside::award::qsl_received(lotw.trimmed().toStdString()) || fireside::award::qsl_received(card.trimmed().toStdString())) c.add(call.trimmed().toStdString(), band.trimmed().toStdString(), grid.trimmed().toStdString()); };
-        if (o.contains("qsos")) for (const auto& x : o.value("qsos").toArray()) { const QJsonObject q = x.toObject(); take(q.value("CALL").toString(), q.value("BAND").toString(), q.value("GRIDSQUARE").toString(), q.value("LOTW_QSL_RCVD").toString(), q.value("QSL_RCVD").toString()); }
-        else if (o.value("adif").isString()) {                                        // an older Wavelog that ignores output_format: read the ADIF
-            const std::string adif = o.value("adif").toString().toStdString(); size_t pos = 0;
-            auto field = [](const std::string& rec, const char* name) { std::string lo = rec; for (auto& ch : lo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-                const std::string tag = std::string("<") + name + ":"; const size_t k = lo.find(tag); if (k == std::string::npos) return std::string();
-                const size_t gt = rec.find('>', k); if (gt == std::string::npos) return std::string(); const int len = std::atoi(rec.c_str() + k + tag.size()); return rec.substr(gt + 1, size_t(std::max(0, len))); };
-            std::string low = adif; for (auto& ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-            for (;;) { const size_t e = low.find("<eor>", pos); if (e == std::string::npos) break;
-                const std::string rec = adif.substr(pos, e - pos); pos = e + 5; const std::string call = field(rec, "call"); if (call.empty()) continue;
-                take(QString::fromStdString(call), QString::fromStdString(field(rec, "band")), QString::fromStdString(field(rec, "gridsquare")), QString::fromStdString(field(rec, "lotw_qsl_rcvd")), QString::fromStdString(field(rec, "qsl_rcvd"))); }
-        }
-        confirmed_ = c; conf_ready_ = true;
-        conf_state_->setText(QString("Confirmations read %1 UTC: %2 DXCC entities confirmed (LoTW or card) in %3 QSOs%4").arg(QDateTime::currentDateTimeUtc().toString("HH:mm")).arg(c.count()).arg(n).arg(c.count() && !c.has_bands() ? QString("; no bands came with them, so no new-band hunt") : QString()));
+        for (const auto& x : o.value("data").toArray()) { const QJsonObject q = x.toObject();
+            load->ids.insert(q.value("qso_id").toInteger());
+            load->dxcc.add(q.value("callsign").toString().trimmed().toStdString(), q.value("band").toString().trimmed().toStdString(), q.value("gridsquare").toString().trimmed().toStdString()); }
+        if (o.value("meta").toObject().value("has_more").toBool() && page < 200) { fetchConfirmedPage(page + 1, load); return; }
+        conf_busy_ = false;
+        if (conf_ready_ && load->ids != conf_ids_) worked_cache_.clear();   // something new: Wavelog's remembered answers about countries are out of date
+        confirmed_ = load->dxcc; conf_ids_ = load->ids; conf_ready_ = true; conf_read_s_ = load->started; if (load->since.isEmpty()) conf_full_s_ = load->started;
+        const auto& c = confirmed_;
+        conf_state_->setText(QString("Confirmations read %1 UTC: %2 DXCC entities confirmed (LoTW or card) in %3 QSOs%4").arg(QDateTime::currentDateTimeUtc().toString("HH:mm")).arg(c.count()).arg(conf_ids_.size()).arg(c.count() && !c.has_bands() ? QString("; no bands came with them, so no new-band hunt") : QString()));
     });
 }
 QString LogPanel::confirmedStatus() const { return conf_state_ ? conf_state_->text() : QString(); }
 void LogPanel::setHunt(bool on) { if (hunt_) hunt_->setChecked(on); }
-void LogPanel::setV1Key(const QString& key) { if (v1_key_) v1_key_->setText(key); }
 int LogPanel::dxccNeedKind(const QString& call) const {
     if (!conf_ready_) return 0; const std::string c = call.toStdString(), g = rx_->heardGrid(call).toStdString();   // the grid they sent: where they are now
     if (hunt_ && hunt_->isChecked() && confirmed_.needed(c, g)) return 1;

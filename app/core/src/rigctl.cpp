@@ -21,7 +21,7 @@ const Cmd kCmds[] = {
     {'I', "set_split_freq", 1}, {'x', "get_split_mode", 0}, {'X', "set_split_mode", 2}, {'_', "get_info", 0},
     {0, "get_powerstat", 0}, {0, "set_powerstat", 1}, {0, "chk_vfo", 0}, {0, "dump_state", 0}, {0, "get_vfo_info", 1}, {0, "set_vfo_opt", 1}, {0, "get_lock_mode", 0}, {0, "set_lock_mode", 1},
     {'q', "quit", 0}, {'Q', "quit", 0},
-    {0, "get_auto", 1}, {0, "set_auto", 2}, {0, "get_power", 1}, {0, "set_power", 2},                                                   // Fireside's own (long form only): see AutoControl
+    {0, "get_auto", 1}, {0, "set_auto", 2}, {0, "get_power", 1}, {0, "set_power", 2}, {0, "get_schedule", 0},                                                   // Fireside's own (long form only): see AutoControl
     // not available here (RPRT -11); send_morse / send_voice_mem would transmit: rejected (RPRT -9)
     {'l', "get_level", 1}, {'L', "set_level", 2}, {'u', "get_func", 1}, {'U', "set_func", 2}, {'p', "get_parm", 1}, {'P', "set_parm", 2},
     {'j', "get_rit", 0}, {'J', "set_rit", 1}, {'z', "get_xit", 0}, {'Z', "set_xit", 1}, {'y', "get_ant", 1}, {'Y', "set_ant", 2},
@@ -143,6 +143,7 @@ std::string Session::line(const std::string& text) {
         else if (n == "set_auto") {
             if (!need(2)) {} else if (a[1] != "0" && a[1] != "1") code = kEInval; else if (!auto_) code = kENavail; else code = auto_->set_auto(a[0], a[1] == "1");
         }
+        else if (n == "get_schedule") { std::string st; if (!auto_) code = kENavail; else if ((code = auto_->get_schedule(st)) == kOk) { for (char& ch : st) if (ch == '\n' || ch == '\r') ch = ' '; kv = {{"Schedule", st}}; } }
         else if (n == "get_power") {
             double w = 0;
             if (!need(1)) {} else if (!auto_) code = kENavail; else if ((code = auto_->get_power(a[0], w)) == kOk) { char v[32]; std::snprintf(v, sizeof v, "%g", w); kv = {{"Power", v}}; }

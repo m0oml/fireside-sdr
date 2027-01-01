@@ -100,6 +100,11 @@ std::vector<Gap> gaps_between(double lo, double hi) {
     return g;
 }
 std::vector<Mark> marks_between(double lo, double hi) { std::vector<Mark> v; for (const auto& m : kMarks) if (m.hz >= lo && m.hz <= hi) v.push_back(m); return v; }
+double ft_audio_ceiling_hz(double dial_hz, double cap) {
+    double c = cap;
+    for (const auto& m : kMarks) if (m.hz > dial_hz + 1 && m.hz - dial_hz < c) c = m.hz - dial_hz;
+    return c;
+}
 const Allocation* allocation_at(double hz) { for (const auto& a : kAlloc) if (hz >= a.lo_hz && hz < a.hi_hz) return &a; return nullptr; }
 const Segment* segment_at(double hz) { for (const auto& s : kSegments) if (hz >= s.lo_hz && hz < s.hi_hz) return &s; return nullptr; }
 const char* kind_name(Kind kd) {

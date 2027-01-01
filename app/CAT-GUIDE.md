@@ -70,6 +70,9 @@ These are Fireside's own commands, not Hamlib ones, so the `rigctl` program won'
 | `atu` | Restore the ATU **on band change** |
 | `wspr` | **WSPR beacon** |
 | `wspr_upload` | **Upload spots to wsprnet.org** |
+| `hunt` | **Hunt needed DXCC** (Log tab) |
+| `hunt_band` | **Hunt DXCC new band** (Log tab) |
+| `schedule` | **Run the schedule** (Schedule tab) |
 
 - **Same as clicking:** each command does exactly what the click on the card does, with the same checks and the same messages.
 - **Refused:** `RPRT -9` when the card wouldn't allow the click right now, for example transmit not ready, Auto sequence off for `needed`, or the WSPR decoder not on for `wspr`. The reason is on the status line and in the log.
@@ -110,3 +113,12 @@ Example: 60 W for FT8, then Auto CQ off:
 ```
 printf '\\set_power ft 60\n\\set_auto cq 0\nq\n' | nc 127.0.0.1 4532
 ```
+
+## Band schedule
+
+| Command | What it does |
+|---|---|
+| `\get_schedule` | The Schedule tab's status in one line, for example `Rule from line 2 · 15m FT8 · 9 stations / 4 min · judged in 3 min` |
+| `\set_auto schedule 1` / `0` | Switch **Run the schedule** on or off |
+
+The rules themselves are in `~/.config/fireside/schedule.txt` (see the user guide, Band schedule). A program changes the schedule by writing that file; it is read again within a few seconds.

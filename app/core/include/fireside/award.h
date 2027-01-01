@@ -33,7 +33,6 @@ private:
 // DXCC entities with a CONFIRMED QSO (LoTW or a paper card received: as for the DXCC award; eQSL and "requested" do not count), from the user's log.
 // Entities come from each QSO's callsign by cty.dat, as for WorkedIndex, so a decoded call and a logged one map the same way. needed(): a station whose
 // entity is known and not confirmed (worked but unconfirmed is still needed; user 2026-11-29).
-bool qsl_received(const std::string& flag);    // ADIF QSL_RCVD / LOTW_QSL_RCVD: "Y" only (case-insensitive); "R" (requested), "N", "I", "" are not
 class ConfirmedDxcc {
 public:
     void clear() { dxcc_.clear(); band_.clear(); }

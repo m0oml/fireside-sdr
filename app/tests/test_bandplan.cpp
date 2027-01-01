@@ -1,4 +1,5 @@
 // UK band plan for the spectrum overlay: Ofcom OFW611 (Feb 2024) Full-licence allocations + RSGB 2026 usage segments.
+#include <cmath>
 #include <string>
 #include "fireside/bandplan.h"
 #include "test_util.h"
@@ -46,4 +47,13 @@ TEST(bandplan_describe_and_marks) {
     const auto m = marks_between(14070e3, 14085e3); CHECK_EQ(m.size(), size_t(2)); CHECK_EQ(std::string(m[0].label), std::string("FT8")); CHECK_EQ(std::string(m[1].label), std::string("FT4"));
     CHECK(marks_between(9000e3, 9100e3).empty());
     CHECK_EQ(std::string(kind_name(Kind::AllModes)), std::string("All modes"));
+}
+TEST(bandplan_ft_audio_ceiling_keeps_80m_ft8_below_the_ft4_dial) {
+    CHECK(std::fabs(ft_audio_ceiling_hz(3573e3) - 2000) < 0.5);     // 80 m FT8: FT4 dial 2 kHz above
+    CHECK(std::fabs(ft_audio_ceiling_hz(3575e3) - 2700) < 0.5);     // 80 m FT4: nothing above
+    CHECK(std::fabs(ft_audio_ceiling_hz(7074e3) - 2700) < 0.5);     // 40 m: FT4 is below FT8
+    CHECK(std::fabs(ft_audio_ceiling_hz(7047.5e3) - 2700) < 0.5);   // 40 m FT4: FT8 is 26.5 kHz above
+    CHECK(std::fabs(ft_audio_ceiling_hz(14074e3) - 2700) < 0.5);    // 20 m: FT4 6 kHz above
+    CHECK(std::fabs(ft_audio_ceiling_hz(10136e3) - 2700) < 0.5);    // 30 m: FT4 4 kHz above
+    CHECK(std::fabs(ft_audio_ceiling_hz(3573e3, 1500) - 1500) < 0.5);
 }

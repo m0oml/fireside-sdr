@@ -1,4 +1,5 @@
 #include "TransmitCard.h"
+#include "fireside/bandplan.h"
 #include "AppLog.h"
 #include "fireside/eeprom.h"
 #include "CwSidetone.h"
@@ -267,6 +268,7 @@ struct TransmitCard::CatAuto : rigctl::AutoControl {
     int set_auto(const std::string& n, bool on) override { return c->catSetAuto(n, on); }
     int get_power(const std::string& n, double& w) override { QDoubleSpinBox* b = c->catPowerBox(n); if (!b) return rigctl::kEInval; w = b->value(); return rigctl::kOk; }
     int set_power(const std::string& n, double w) override { return c->catSetPower(n, w); }
+    int get_schedule(std::string& s) override { if (!c->schedule_status_) return rigctl::kENavail; s = c->schedule_status_().toStdString(); return rigctl::kOk; }
 };
 QDoubleSpinBox* TransmitCard::catPowerBox(const std::string& n) const {   // the CAT names of the card's power boxes (user 2026-12-11)
     if (n == "ft") return ft_w_; if (n == "voice") return voice_w_; if (n == "cw") return cw_w_; if (n == "wspr") return wspr_w_; if (n == "cat") return ext_w_;
@@ -275,9 +277,9 @@ QDoubleSpinBox* TransmitCard::catPowerBox(const std::string& n) const {   // the
 int TransmitCard::catSetPower(const std::string& n, double w) {   // as typing it in the box: its range, its saved setting; the over's limits are unchanged
     QDoubleSpinBox* b = catPowerBox(n);
     if (!b) return rigctl::kEInval;
-    if (w < b->minimum() || w > b->maximum()) { emit message(QString("CAT: %1 power %2 W refused: the box takes %3-%4 W").arg(QString::fromStdString(n)).arg(w).arg(b->minimum()).arg(b->maximum())); return rigctl::kEInval; }
-    if (worker_running_) { emit message(QString("CAT: %1 power refused while transmitting").arg(QString::fromStdString(n))); return rigctl::kERejected; }
-    b->setValue(w); emit message(QString("CAT: %1 power %2 W").arg(QString::fromStdString(n)).arg(b->value()));
+    if (w < b->minimum() || w > b->maximum()) { emit message(QString(auto_src_ + ": %1 power %2 W refused: the box takes %3-%4 W").arg(QString::fromStdString(n)).arg(w).arg(b->minimum()).arg(b->maximum())); return rigctl::kEInval; }
+    if (worker_running_) { emit message(QString(auto_src_ + ": %1 power refused while transmitting").arg(QString::fromStdString(n))); return rigctl::kERejected; }
+    b->setValue(w); emit message(QString(auto_src_ + ": %1 power %2 W").arg(QString::fromStdString(n)).arg(b->value()));
     return rigctl::kOk;
 }
 QAbstractButton* TransmitCard::catAutoButton(const std::string& n) const {   // the CAT names of the card's auto options. Not here on purpose:
@@ -290,17 +292,18 @@ QAbstractButton* TransmitCard::catAutoButton(const std::string& n) const {   // 
     if (n == "atu") return auto_restore_;        // restore the ATU on band change
     if (n == "wspr") return wspr_beacon_;        // WSPR beacon
     if (n == "wspr_upload") return wspr_upload_; // upload WSPR spots
+    if (extra_auto_) return extra_auto_(n);      // the Log tab's hunt ticks: "hunt", "hunt_band" (user 2026-12-17)
     return nullptr;
 }
 rigctl::AutoControl* TransmitCard::autoControl() { if (!cat_auto_) cat_auto_ = std::make_unique<CatAuto>(this); return cat_auto_.get(); }
 int TransmitCard::catSetAuto(const std::string& n, bool on) {
-    if (n == "stop") { if (on) { emit message("CAT: Stop"); stop_->click(); } return rigctl::kOk; }   // the Stop button: unkeys, cancels what is queued
+    if (n == "stop") { if (on) { emit message(auto_src_ + ": Stop"); stop_->click(); } return rigctl::kOk; }   // the Stop button: unkeys, cancels what is queued
     QAbstractButton* b = catAutoButton(n);
     if (!b) return rigctl::kEInval;
     if (b->isChecked() == on) return rigctl::kOk;
     if (!on && !b->isEnabled()) { b->setChecked(false); return rigctl::kOk; }               // e.g. "needed" greyed by Auto sequence off: off is never refused
-    if (on && !b->isEnabled()) { emit message(QString("CAT: auto option \"%1\" refused: not available now (as on the card)").arg(QString::fromStdString(n))); return rigctl::kERejected; }
-    emit message(QString("CAT: auto option \"%1\" %2").arg(QString::fromStdString(n), on ? "on" : "off"));
+    if (on && !b->isEnabled()) { emit message(QString(auto_src_ + ": auto option \"%1\" refused: not available now (as on the card)").arg(QString::fromStdString(n))); return rigctl::kERejected; }
+    emit message(QString(auto_src_ + ": auto option \"%1\" %2").arg(QString::fromStdString(n), on ? "on" : "off"));
     b->click();                                                                              // the card's own handler: same checks, same messages
     return b->isChecked() == on ? rigctl::kOk : rigctl::kERejected;                          // Auto CQ unticks itself when it could not start (reason on the status line)
 }
@@ -542,9 +545,10 @@ fireside::seq::Sequencer& TransmitCard::sequencer() {
     const QString me = rx_->myCall();                                                       // callers have checked haveStation(): never another station's call
     if (!seq_ || QString::fromStdString(seq_->describe()).isEmpty()) {
         const auto keep = seq_ ? seq_->unfinished() : std::optional<fireside::seq::Unfinished>{};   // a QSO given up on stays finishable by its late RR73
+        auto reported = seq_ ? seq_->reported() : std::set<std::string>{};                  // who has had a report from us
         seq_ = test_tries_ > 0 ? std::make_unique<fireside::seq::Sequencer>(me.toStdString(), grid.left(4).toUpper().toStdString(), test_tries_)
                                : std::make_unique<fireside::seq::Sequencer>(me.toStdString(), grid.left(4).toUpper().toStdString());
-        seq_->remember(keep);
+        seq_->remember(keep); seq_->remember_reported(std::move(reported));
     }
     return *seq_;
 }
@@ -557,7 +561,8 @@ void TransmitCard::pickClearCqHz() {
     const bool ft4 = ft_mode_->currentIndex() == 1; const int mine = ft_par_->currentIndex();
     std::vector<fireside::seq::HeardSignal> heard;
     for (const auto& h : rx_->recentFtx(ft4 ? 60000 : 120000)) heard.push_back({h.first, line_parity(h.second, ft4)});   // the last 8 slots
-    const int was = ft_hz_->value(); const int now = int(std::lround(fireside::seq::clear_tx_hz(heard, mine, was, ft4)));
+    const double hi = fireside::bandplan::ft_audio_ceiling_hz(rx_->dialHz());           // 80 m: the FT4 dial is 2 kHz above FT8's, so FT8 stays under 2000 Hz
+    const int was = ft_hz_->value(); const int now = int(std::lround(std::min(fireside::seq::clear_tx_hz(heard, mine, was, ft4, 300, hi), hi - (ft4 ? 83.3 : 50.0))));
     if (now != was) { ft_hz_->setValue(now); emit message(QString("Transmit: CQ moved from %1 Hz to %2 Hz, clear of the %3 station(s) heard").arg(was).arg(now).arg(heard.size())); }
 }
 QString TransmitCard::qsoText() const { return seq_ ? QString::fromStdString(seq_->describe()) : QString(); }
@@ -574,6 +579,12 @@ void TransmitCard::replyTo(const QString& line) {
         odd_call_.clear();
     }
     if (!haveStation()) return;
+    if (const bool idle = !seq_ || !seq_->active(); (idle ? sequencer() : *seq_).unprompted_r(h)) {   // their R-report, but we never sent them a report
+        const QString who = QString::fromStdString(h.from); const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (auto_reply_) { report(QString("Not answering %1 by itself: an R-report, but we never sent them a report (most likely a false decode)").arg(who)); return; }
+        if (who != odd_call_ || now - odd_call_ms_ > 15000) { odd_call_ = who; odd_call_ms_ = now; report(QString("%1 sends an R-report, but we never sent them a report: most likely a false decode. Double-click it again to answer anyway.").arg(who)); return; }
+        odd_call_.clear(); seq_->mark_reported(h.from);
+    }
     if (seq_ && seq_->active() && seq_->stage() != fireside::seq::Stage::Cq && !QString::fromStdString(seq_->dx()).contains(QString::fromStdString(h.from))) {
         // answering someone else mid-QSO (a queue double-click): the old QSO ends properly first, so the pane closes it and a needed station rests 30 min
         // (bug 2026-11-30: 7Z1XX was replaced, never ended, and queued again two minutes later)

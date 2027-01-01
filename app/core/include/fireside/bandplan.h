@@ -18,6 +18,9 @@ std::vector<Segment> segments_between(double lo_hz, double hi_hz);          // o
 std::vector<Allocation> allocations_between(double lo_hz, double hi_hz);
 std::vector<Gap> gaps_between(double lo_hz, double hi_hz);
 std::vector<Mark> marks_between(double lo_hz, double hi_hz);                 // FT8 / FT4 dial frequencies inside [lo, hi]
+// Highest audio (Hz above the dial) an FT8/FT4 signal may reach without going past the next dial frequency above
+// (80 m: FT8 3.573, FT4 3.575 -> 2000 Hz); 'cap' when no other dial is that close. For the clear-frequency picker.
+double ft_audio_ceiling_hz(double dial_hz, double cap = 2700);
 const Allocation* allocation_at(double hz);                                  // nullptr outside every UK allocation
 const Segment* segment_at(double hz);
 const char* kind_name(Kind k);                                               // short strip label: "CW", "Narrow", "All modes", ...

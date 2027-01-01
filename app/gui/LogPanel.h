@@ -11,6 +11,7 @@
 #include "fireside/award.h"
 #include "fireside/logbook.h"
 #include "fireside/qrz.h"
+#include <QSet>
 class QCheckBox; class QComboBox; class QLabel; class QLineEdit; class QNetworkAccessManager; class QNetworkReply; class QPlainTextEdit; class QPushButton; class QSpinBox; class QTimer;
 class ReceiverPanel; class QrzClient;
 
@@ -18,13 +19,14 @@ class LogPanel : public QWidget {
     Q_OBJECT
 public:
     explicit LogPanel(ReceiverPanel* rx, QWidget* parent = nullptr);
-    void loadConfirmed();                                 // which DXCC entities are confirmed (LoTW or card): Wavelog API v1 ADIF export, at start-up and every 3 hours
+    void loadConfirmed();                                 // which DXCC entities are confirmed (LoTW or card): Wavelog's confirmation list (API v2), at start-up, then the new ones every 5 minutes
     int dxccNeedKind(const QString& call) const;          // 1: needed DXCC (hunt ticked, entity not confirmed); 2: DXCC new band (that tick, not confirmed on the dial's band); 0: neither, or confirmations not read
     void setHuntBand(bool on);
     QString confirmedStatus() const;
     void setConfirmedForTests(const QStringList& calls);
+    QCheckBox* huntBox() const { return hunt_; } QCheckBox* huntBandBox() const { return hunt_band_; }   // CAT / scheduler names "hunt", "hunt_band"
     void setHunt(bool on);                                // the "Hunt needed DXCC" tick
-    void setV1Key(const QString& key);                    // the Wavelog API v1 key (read-only is enough), for the confirmations  // tests: these calls' entities are confirmed, the hunt is on
+    // (tests) these calls' entities are confirmed, the hunt is on: setConfirmedForTests
     void setServer(const QString& url, const QString& token, int station);    // also what the connection fields show
     bool configured() const;
     void setLocalDir(const QString& dir);                                     // where log.adi / unsent.adi live (default ~/.local/share/fireside); tests redirect it
@@ -96,7 +98,10 @@ private:
     void emitWorked(const QString& call, int state, int conf = -1);    // the worked-before state, or the award tag when the log index has one
     struct IndexLoad { fireside::award::WorkedIndex idx; long long since = 0, max_id = 0; };
     void fetchIndexPage(int page, std::shared_ptr<IndexLoad> load);
-    fireside::award::ConfirmedDxcc confirmed_; bool conf_ready_ = false, conf_busy_ = false; QCheckBox* hunt_ = nullptr; QCheckBox* hunt_band_ = nullptr; QLabel* conf_state_ = nullptr; QLineEdit* v1_key_ = nullptr;
+    fireside::award::ConfirmedDxcc confirmed_; bool conf_ready_ = false, conf_busy_ = false; QCheckBox* hunt_ = nullptr; QCheckBox* hunt_band_ = nullptr; QLabel* conf_state_ = nullptr;
+    struct ConfLoad { fireside::award::ConfirmedDxcc dxcc; QSet<qint64> ids; QString since; qint64 started = 0; };
+    void fetchConfirmedPage(int page, std::shared_ptr<ConfLoad> load);
+    QSet<qint64> conf_ids_; qint64 conf_read_s_ = 0, conf_full_s_ = 0;   // when the last read, and the last whole list, started
     fireside::award::WorkedIndex index_; long long index_max_id_ = 0; bool index_ready_ = false, index_busy_ = false; fireside::award::Options hl_; QLabel* hl_state_ = nullptr;
     QHash<QString, int> worked_cache_; /* state + 10 * (conf + 1) */ QStringList worked_queue_; bool worked_busy_ = false;
     QNetworkReply* post(const QString& path, const QByteArray& body);

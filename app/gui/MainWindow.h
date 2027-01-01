@@ -28,6 +28,7 @@ public:
     LogPanel* logPanel() const { return log_panel_; }
     TxPanel* txPanel() const { return tx_panel_; }
     TransmitCard* transmitCard() const { return tx_card_; }
+    class Scheduler* scheduler() const { return scheduler_; }
     class AudioPanel* audioPanel() const { return audio_panel_; }
     fireside::sim::RadioModel* simRadio() const { return sim_radio_.get(); }   // --simulate only          // the radio's transmit (ATU tune, power / SWR meters): through the session                    // the offline transmit lab: renders files only, not connected to the radio
     void showReceiver();
@@ -49,5 +50,5 @@ private:
     QLabel *psu_ = nullptr, *pa_temp_ = nullptr, *false_ = nullptr; double rx_avg_v_ = 0, tx_sum_v_ = 0, last_tx_v_ = 0; int tx_n_v_ = 0; bool was_keyed_ = false;   // receive: smoothed as FlexRadio did; transmit: the over's average at the PA (user 2026-12-02)
     void applyExternal(bool on, bool restoring = false);   // the decoder card's "External program" switch
     int ext_prev_decoder_ = 0; bool ext_prev_seq_ = true, ext_prev_upload_ = false, ext_prev_data_ = false;
-    QComboBox* devices_; QPlainTextEdit* log_; QTabWidget* tabs_; ReceiverPanel* receiver_; RadioPanel* radio_ = nullptr; AntennaPanel* antennas_ = nullptr; LogPanel* log_panel_ = nullptr; class AudioPanel* audio_panel_ = nullptr; class PskPanel* psk_panel_ = nullptr; class CatPanel* cat_ = nullptr; QBoxLayout* device_col_ = nullptr; QWidget* device_tab_ = nullptr; TxPanel* tx_panel_ = nullptr; TransmitCard* tx_card_ = nullptr; std::unique_ptr<fireside::sim::DiceBus> sim_; std::unique_ptr<fireside::sim::RadioModel> sim_radio_;
+    QComboBox* devices_; QPlainTextEdit* log_; QTabWidget* tabs_; ReceiverPanel* receiver_; RadioPanel* radio_ = nullptr; AntennaPanel* antennas_ = nullptr; LogPanel* log_panel_ = nullptr; class Scheduler* scheduler_ = nullptr; class AudioPanel* audio_panel_ = nullptr; class PskPanel* psk_panel_ = nullptr; class CatPanel* cat_ = nullptr; QBoxLayout* device_col_ = nullptr; QWidget* device_tab_ = nullptr; TxPanel* tx_panel_ = nullptr; TransmitCard* tx_card_ = nullptr; std::unique_ptr<fireside::sim::DiceBus> sim_; std::unique_ptr<fireside::sim::RadioModel> sim_radio_;
 };

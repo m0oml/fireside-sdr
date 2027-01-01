@@ -55,6 +55,8 @@ struct AutoControl {
     // "cw", "wspr", "cat" (other programs' keying). Set returns kOk, kEInval (unknown name, or outside the box's range) or kERejected (transmitting).
     virtual int get_power(const std::string&, double&) { return kENavail; }
     virtual int set_power(const std::string&, double) { return kENavail; }
+    // \get_schedule (user 2026-12-17): the band scheduler's state in one line (rule, band/mode, stations, paused...). kENavail without one.
+    virtual int get_schedule(std::string&) { return kENavail; }
 };
 
 // One client connection: bytes in, reply bytes out. Commands may come several to a line ("F 7074000 M USB 2400") or one per line,

@@ -143,8 +143,15 @@ struct FakeAuto : AutoControl {
     double ft_w = 35; int psets = 0;
     int get_power(const std::string& n, double& w) override { if (n != "ft") return kEInval; w = ft_w; return kOk; }
     int set_power(const std::string& n, double w) override { ++psets; if (n != "ft" || w < 1 || w > 100) return kEInval; if (!allow) return kERejected; ft_w = w; return kOk; }
+    std::string sched = "Rule from line 2 · 20m FT8\nsecond line";
+    int get_schedule(std::string& o) override { o = sched; return kOk; }
 };
 }  // namespace
+TEST(rigctl_get_schedule_is_one_line) {
+    FakeRig r; FakeAuto a; Session s(r, nullptr, 1, &a); Session none(r, nullptr, 2, nullptr);
+    CHECK_EQ(s.feed("\\get_schedule\n"), std::string("Rule from line 2 · 20m FT8 second line\n"));
+    CHECK_EQ(none.feed("\\get_schedule\n"), std::string("RPRT -11\n"));
+}
 TEST(rigctl_power_goes_only_through_the_auto_control) {
     FakeRig r; FakeAuto a; Session s(r, nullptr, 1, &a);
     CHECK_EQ(s.feed("\\get_power ft\n"), std::string("35\n"));

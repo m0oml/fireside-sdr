@@ -43,7 +43,6 @@ int WorkedIndex::tag(const std::string& call, const std::string& band_in, const 
     }
     return kNone;
 }
-bool qsl_received(const std::string& flag) { return flag == "Y" || flag == "y"; }
 void ConfirmedDxcc::add(const std::string& call, const std::string& band, const std::string& grid) {
     const decode::Entity e = decode::dxcc_entity(call, grid4(grid)); if (!e.ok) return;
     dxcc_.insert(e.dxcc); if (!band.empty()) band_.insert({e.dxcc, norm_band(band)});

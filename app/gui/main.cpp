@@ -40,6 +40,7 @@
 #include "fireside/nr2.h"
 #include "fireside/dsp.h"
 #include "MainWindow.h"
+#include "Scheduler.h"
 #include "fireside/calibration.h"
 #include "AudioOut.h"
 #include "TransmitCard.h"
@@ -109,7 +110,7 @@ int main(int argc, char** argv) {
                     body = ("<?xml version=\"1.0\"?><QRZDatabase version=\"1.34\">" + x + "</QRZDatabase>").toUtf8();
                 }
                 else if (mode == 1) { code = 401; body = "{\"status\":\"failed\",\"reason\":\"missing or invalid api key\"}"; }
-                else if (p.contains("/api/v2/token")) body = "{\"data\":{\"owner\":\"M0OML\",\"scopes\":[\"qso:write\",\"lookup:read\",\"radio:write\"]}}";
+                else if (p.contains("/api/v2/token")) body = "{\"data\":{\"owner\":\"M0OML\",\"scopes\":[\"qso:write\",\"lookup:read\",\"radio:write\",\"confirmation:read\"]}}";
                 else if (p.contains("/api/v2/station")) body = "{\"data\":[{\"id\":3,\"callsign\":\"M0OML\",\"gridsquare\":\"IO92AR\"}]}";
                 else if (p.contains("/api/v2/lookup") && (p.contains("JA1ABC") || p.contains("VK3ABC") || p.contains("VK2ABC"))) body = "{\"data\":{\"call_worked\":false,\"call_worked_band\":false,\"call_worked_band_mode\":false}}";   // the hunt's needed stations: never worked
                 else if (p.contains("/api/v2/lookup") && p.contains("VK4ABC")) body = "{\"data\":{\"call_worked\":false,\"call_worked_band\":false,\"call_worked_band_mode\":false,\"dxcc_confirmed\":true,\"dxcc_confirmed_on_band\":false}}";   // never worked, but Wavelog has its country confirmed
@@ -121,11 +122,11 @@ int main(int argc, char** argv) {
                 else if (p.contains("/api/v2/qso") && rl[0] == "GET") body = "{\"data\":[{\"qso_date\":\"2026-11-10 12:30:00\",\"band\":\"20m\",\"mode\":\"FT8\",\"submode\":null,\"name\":\"Klaus\",\"call\":\"DL2AL\",\"gridsquare\":\"JO43aa\",\"id\":7}],\"meta\":{\"total\":2,\"has_more\":false}}";
                 else if (p.contains("/api/v2/qso")) { code = 201; body = "{\"data\":{\"parsed\":1,\"imported\":1,\"skipped\":0,\"messages\":[]}}"; }
                 else if (p.contains("/api/v2/radio")) { code = 201; body = "{\"data\":{\"id\":1}}"; }
-                else if (p.contains("/api/get_contacts_adif") && rl[0] == "POST") {                       // API v1: the confirmations (key in the body)
-                    if (!QString::fromUtf8(buf->mid(he + 4, cl)).contains("\"key\":\"wl1testkey\"")) { code = 401; body = "{\"status\":\"failed\",\"reason\":\"missing or invalid api key\"}"; }
-                    else body = "{\"status\":\"successful\",\"message\":\"Export successful\",\"lastfetchedid\":9,\"exported_records\":4,\"qsos\":["
-                                "{\"CALL\":\"DL2AL\",\"DXCC\":\"230\",\"BAND\":\"20M\",\"LOTW_QSL_RCVD\":\"Y\",\"QSL_RCVD\":\"N\"},{\"CALL\":\"F5XYZ\",\"DXCC\":\"227\",\"BAND\":\"40m\",\"LOTW_QSL_RCVD\":\"\",\"QSL_RCVD\":\"Y\"},"
-                                "{\"CALL\":\"JA1XYZ\",\"DXCC\":\"339\",\"LOTW_QSL_RCVD\":\"R\",\"QSL_RCVD\":\"N\"},{\"CALL\":\"VK2XYZ\",\"DXCC\":\"150\",\"LOTW_QSL_RCVD\":\"N\",\"QSL_RCVD\":\"N\"}]}"; }
+                else if (p.contains("/api/v2/confirmation")) {                       // two pages, then "since" brings one more
+                    const auto row = [](int id, const char* call, const char* band) { return QString("{\"qso_id\":%1,\"callsign\":\"%2\",\"band\":\"%3\",\"type\":\"LoTW\",\"gridsquare\":\"\"}").arg(id).arg(call, band); };
+                    if (p.contains("since=")) body = QString("{\"data\":[%1,%2],\"meta\":{\"has_more\":false}}").arg(row(2, "F5XYZ", "40m"), row(3, "OH1XYZ", "20m")).toUtf8();
+                    else if (p.contains("page=2")) body = QString("{\"data\":[%1],\"meta\":{\"has_more\":false}}").arg(row(2, "F5XYZ", "40m")).toUtf8();
+                    else body = QString("{\"data\":[%1],\"meta\":{\"has_more\":true}}").arg(row(1, "DL2AL", "20m")).toUtf8(); }
                 c->write(QString("HTTP/1.1 %1 X\r\nContent-Type: application/json\r\nContent-Length: %2\r\nConnection: close\r\n\r\n").arg(code).arg(body.size()).toLatin1() + body); c->disconnectFromHost();
             });
         });
@@ -191,13 +192,13 @@ int main(int argc, char** argv) {
             r->endQso("CALL5X", true); r->addDecodedText("093615  -6  0.1 1500 ~  M0OML CALL5X JN11\n");
             step("callers: worked, calling again within 10 min: not listed, and the status says why", !r->callersText().contains("CALL5X") && r->status().contains("CALL5X called you: not queued"));
             clk += 11 * 60000; r->addDecodedText("094700  -6  0.1 1500 ~  M0OML CALL5X JN11\n"); step("callers: after 10 min, listed again", r->callersText().contains("CALL5X"));
-            {   // the needed-DXCC hunt: confirmations from Wavelog API v1, then needed stations calling CQ at the top of the queue
-                lp->loadConfirmed(); step("hunt: without a v1 key the confirmations are not asked for", lp->confirmedStatus().contains("add the API v1 key"));
-                lp->setV1Key("wrongkey"); lp->loadConfirmed(); step("hunt: a refused v1 key is reported", waitFor([&] { return lp->confirmedStatus().contains("refused the v1 key"); }));
-                lp->setV1Key("wl1testkey"); lp->loadConfirmed();
-                step("hunt: confirmations read: LoTW or card only (requested and N are not)", waitFor([&] { return lp->confirmedStatus().contains("2 DXCC entities confirmed") && lp->confirmedStatus().contains("in 4 QSOs"); }));
-                { bool in_url = false, in_body = false; for (const auto& s2 : seen) if (s2.path.contains("get_contacts_adif")) { in_url |= s2.path.contains("wl1testkey"); in_body |= s2.body.contains("\"output_format\":\"json\"") && s2.body.contains("LOTW_QSL_RCVD"); }
-                  step("hunt: the v1 key goes in the body, never the URL; JSON with the QSL fields is asked for", !in_url && in_body); }
+            {   // the needed-DXCC hunt: confirmations from Wavelog, then needed stations calling CQ at the top of the queue
+                lp->loadConfirmed();
+                step("hunt: confirmations read, both pages", waitFor([&] { return lp->confirmedStatus().contains("2 DXCC entities confirmed") && lp->confirmedStatus().contains("in 2 QSOs"); }));
+                { bool all = false, typed = true; for (const auto& s2 : seen) if (s2.path.contains("/api/v2/confirmation")) { all |= !s2.path.contains("since="); typed &= s2.path.contains("type=lotw,qsl"); }
+                  step("hunt: LoTW and card confirmations only are asked for, the whole list first", all && typed && !lp->dxccNeedKind("DL9XX") && lp->dxccNeedKind("OH2ABC") == 1); }
+                lp->loadConfirmed();
+                step("hunt: the next read asks only for the new ones and adds them", waitFor([&] { return lp->confirmedStatus().contains("3 DXCC entities confirmed") && lp->confirmedStatus().contains("in 3 QSOs"); }) && !lp->dxccNeedKind("OH2ABC"));
                 step("hunt: Germany and France confirmed; Japan (requested) and Australia (worked) still needed",
                      !lp->dxccNeedKind("DL9XX") && !lp->dxccNeedKind("F4ABC") && lp->dxccNeedKind("JA1ABC") == 1 && lp->dxccNeedKind("VK3ABC") == 1);
                 r->setDialHz(14.074e6); lp->setHuntBand(true);
@@ -213,7 +214,7 @@ int main(int argc, char** argv) {
                 r->addDecodedText("094800  -9  0.1 2000 ~  M0OML CALL7X JN11\n");
                 r->addDecodedText("094815  -12  0.2 1100 ~  CQ JA1ABC PM95\n094815  -5  0.1 1400 ~  CQ DL9XX JO31\n");
                 step("hunt: a needed station calling CQ goes to the top, above a caller; a confirmed one is not queued",
-                     r->nextCaller({}).first == "JA1ABC" && r->isNeededCaller("JA1ABC") && !r->callersText().contains("DL9XX") && r->callersText().contains("CALL7X") && r->callersText().contains("needed DXCC"));
+                     waitFor([&] { return r->isNeededCaller("JA1ABC"); }) && r->nextCaller({}).first == "JA1ABC" && !r->callersText().contains("DL9XX") && r->callersText().contains("CALL7X") && r->callersText().contains("needed DXCC"));
                 r->addDecodedText("094816  -11  0.2 1300 ~  CQ VK3WKD QF22\n");                                        // Australia is needed, but this station is in the log already
                 step("hunt: a needed station already worked (any band or mode) leaves the queue once the log answers", waitFor([&] { return !r->callersText().contains("VK3WKD"); }) && r->isNeededCaller("JA1ABC"));
                 r->addDecodedText("094817  -11  0.2 1300 ~  CQ VK3WKD QF22\n"); step("hunt: and is not queued again", !r->callersText().contains("VK3WKD"));
@@ -530,7 +531,7 @@ int main(int argc, char** argv) {
         step("panel exists", t != nullptr); { auto* lp = w.logPanel(); QApplication::processEvents(); const int before = lp->lookupSizeHint().height(); lp->showLookupResult("<b>G4ABC</b><br>John Smith<br>Somewhere, Hampshire<br>JO01aa  distance 1200 km<br>Worked before on 20m SSB<br>QSL: LoTW, eQSL<br>another line<br>and another"); QApplication::processEvents(); step("a lookup result does not resize the receiver screen", lp->lookupSizeHint().height() == before);
           for (int i = 2; i + 1 < argc; ++i) if (!std::strcmp(argv[i], "--screenshot")) { r->setTransmitOpen(false); lp->fillFromDecode("123045  -9  0.3 1200 ~  CQ G4ABC IO92"); lp->showLookupResult("<b>G4ABC</b><br>John Smith<br>Somewhere, Hampshire<br>JO01aa  distance 1200 km<br>Worked before on 20m SSB<br>QSL: LoTW, eQSL<br>another line<br>and another"); w.resize(1500, 900); for (int k = 0; k < 10; ++k) QApplication::processEvents(); w.grab().save(QString::fromStdString(argv[i + 1]).replace(".png", "_lookup.png")); lp->clearForm(); }
           lp->showLookupResult(" "); }
-        step("no separate transmit tab (Radio, Antennas, Device, Log, Audio, PSK Reporter)", w.findChild<QTabWidget*>()->count() == 6); step("transmit section starts closed", !r->transmitOpen()); r->setTransmitOpen(true); step("transmit section opens on the receiver screen", r->transmitOpen() && t->isVisibleTo(r)); r->setTransmitOpen(false); step("and closes", !r->transmitOpen()); r->setTransmitOpen(true); if (!t) { std::puts("tx smoke FAILED: no panel"); return 1; }
+        step("no separate transmit tab (Radio, Antennas, Device, Log, Audio, PSK Reporter, Schedule)", w.findChild<QTabWidget*>()->count() == 7); step("transmit section starts closed", !r->transmitOpen()); r->setTransmitOpen(true); step("transmit section opens on the receiver screen", r->transmitOpen() && t->isVisibleTo(r)); r->setTransmitOpen(false); step("and closes", !r->transmitOpen()); r->setTransmitOpen(true); if (!t) { std::puts("tx smoke FAILED: no panel"); return 1; }
         t->setMode(TxPanel::Ft8); t->setMessage("CQ M0OML IO91"); t->setAudioHz(1200);
         step("FT8 message is encodable", t->encodableText().contains("can be sent")); step("slot clock shown", t->slotText().contains("UTC"));
         step("render starts", t->render()); step("a second render is refused while one runs", !t->render()); wait();
@@ -614,6 +615,42 @@ int main(int argc, char** argv) {
         step("quit closes the connection", c->clients() == 0);
         c->stopServer(); step("stops", !c->listening());
         std::printf("%s%s%s\n", failed.empty() ? "cat smoke ok" : "cat smoke FAILED at '", failed.c_str(), failed.empty() ? "" : "'");
+        return failed.empty() ? 0 : 1;
+    }
+    if (argc > 1 && !std::strcmp(argv[1], "--smoke-schedule")) {         // the band scheduler: a temporary schedule file, a fake clock, the simulated radio
+        MainWindow w(false, false, true); auto* r = w.receiver(); Scheduler* sc = w.scheduler(); std::string failed;
+        auto step = [&](const char* n, bool good) { if (!good && failed.empty()) { failed = n; std::fprintf(stderr, "status: %s\n", sc ? sc->statusText().toUtf8().constData() : ""); } };
+        if (!sc) { std::puts("schedule smoke FAILED: no scheduler"); return 1; }
+        QTemporaryDir tmp; const QString f = tmp.path() + "/schedule.txt";
+        auto write = [&](const char* text) { QFile o(f); o.open(QIODevice::WriteOnly | QIODevice::Text); o.write(text); o.close(); };
+        double now = 1000; QDateTime wall(QDate(2026, 12, 17), QTime(10, 0));
+        sc->setClock([&] { return wall; }, [&] { return now; });
+        write("06:00-15:00 FT8,FT4 20m,15m quiet=3/4m min=1m hunt=1 power=30   # morning\n");
+        sc->setFile(f); step("off until switched on", !sc->isOn() && sc->statusText() == "Off.");
+        r->setDecoderIndex(0); r->setDialHz(7.1e6);
+        sc->setEnabledByUser(true);
+        step("on: the rule starts on its first pair (20m FT8)", r->decoderIndex() == 4 && std::fabs(r->dialHz() - 14.074e6) < 1);
+        step("the rule's settings: hunt ticked, FT power 30 W", w.logPanel()->huntBox()->isChecked() && [&] { double p = 0; return w.transmitCard()->autoControl()->get_power("ft", p) == 0 && std::fabs(p - 30) < 0.01; }());
+        auto hear = [&](const char* call) { sc->noteDecode(QString("100000  -12  0.2 1500 ~  CQ %1 JO31").arg(call), r->decoderIndex() == 5 ? "FT4" : "FT8"); };
+        hear("DL1AAA"); now += 30; sc->tick(); step("under the minimum: stays", r->decoderIndex() == 4 && std::fabs(r->dialHz() - 14.074e6) < 1);
+        now += 40; sc->tick(); step("quiet (1 station) after the minimum: next pair, 20m FT4", r->decoderIndex() == 5 && std::fabs(r->dialHz() - 14.080e6) < 1);
+        for (const char* c : {"DL1AAA", "F4BBB", "EA3CCC", "G4DDD"}) hear(c);
+        now += 70; sc->tick(); step("busy (4 stations): stays", r->decoderIndex() == 5 && sc->stationsNow() == 4);
+        r->setDialHz(7.074e6); r->setDecoderIndex(4); sc->tick(); step("changed by hand: paused", sc->planner().paused() && sc->statusText().contains("PAUSED"));
+        now += 600; sc->tick(); step("paused: left alone", std::fabs(r->dialHz() - 7.074e6) < 1);
+        sc->resume(); step("resume: back on the rule's pair", !sc->planner().paused() && r->decoderIndex() == 5 && std::fabs(r->dialHz() - 14.080e6) < 1);
+        r->setDialHz(14.074e6); r->setDecoderIndex(4); sc->tick(); step("changed by hand to a pair on the list: paused", sc->planner().paused());
+        sc->resume(); step("resume on a listed pair: carries on from there (20m FT8), no retune", !sc->planner().paused() && sc->planner().pair() == 0 && r->decoderIndex() == 4 && std::fabs(r->dialHz() - 14.074e6) < 1);
+        now += 30; sc->tick(); step("resumed there: not judged before the minimum", sc->planner().pair() == 0 && r->decoderIndex() == 4);
+        r->setDialHz(14.080e6); r->setDecoderIndex(5); sc->tick(); sc->resume(); step("by hand back to 20m FT4 and resume: carries on from 20m FT4", !sc->planner().paused() && sc->planner().pair() == 1 && r->decoderIndex() == 5);
+        write("06:00-15:00 FT8,FT4 20m,15m quiet=3/4m min=1m hunt=1 power=30   # morning\n09:00-10:00 FT8 20m speed=9\n");
+        now += 10; sc->reload(); step("a bad line is reported by number; the good rule keeps its place", sc->errorsText().contains("line 2") && sc->planner().rule() == 0 && sc->planner().pair() == 1);
+        { std::string st; step("CAT \\get_schedule reads the status", w.transmitCard()->autoControl()->get_schedule(st) == 0 && st.find("20m FT4") != std::string::npos); }
+        step("CAT \\set_auto hunt 0 unticks the Log tab's hunt", w.transmitCard()->autoControl()->set_auto("hunt", false) == 0 && !w.logPanel()->huntBox()->isChecked());
+        wall = QDateTime(QDate(2026, 12, 17), QTime(16, 0)); sc->tick();
+        step("the window ends: no rule, the radio stays", sc->planner().rule() < 0 && std::fabs(r->dialHz() - 14.080e6) < 1 && sc->statusText().contains("no rule"));
+        step("CAT \\set_auto schedule 0 switches it off", w.transmitCard()->autoControl()->set_auto("schedule", false) == 0 && !sc->isOn());
+        std::printf("%s%s%s\n", failed.empty() ? "schedule smoke ok" : "schedule smoke FAILED at '", failed.c_str(), failed.empty() ? "" : "'");
         return failed.empty() ? 0 : 1;
     }
     if (argc > 1 && !std::strcmp(argv[1], "--smoke-pskr")) {             // PSK Reporter tab against a local fake MQTT broker (never the real feed)

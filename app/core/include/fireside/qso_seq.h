@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,12 @@ public:
     // The QSO this gave up on (reports sent), kept for a late RR73 / 73; carried into a new Sequencer with remember().
     const std::optional<Unfinished>& unfinished() const { return unf_; }
     void remember(const std::optional<Unfinished>& u) { unf_ = u; }
+    // An "R-12" to me from a station we never sent a report to (a false decode, as "R+88" from C40OKT 2026-12-22): never answered.
+    // reported(): the stations we have sent one, carried into a new Sequencer with remember_reported(); mark_reported(): the operator insists.
+    bool unprompted_r(const Heard& h) const;
+    void mark_reported(const std::string& call);
+    const std::set<std::string>& reported() const { return reported_; }
+    void remember_reported(std::set<std::string> r) { reported_ = std::move(r); }
     bool resumed() const { return resumed_; }   // the last reply_to() / heard() finished a given-up QSO (73 or RR73 to send, or logged at once)
     // Our slot is due and the current message has had all its tries: true ONCE, and the GUI sends nothing in this slot but listens to it, because the
     // other station's answer to our last try is decoded a few seconds into it (S57LU 2026-11-28: R-04 decoded 3 s after we had given up). A heard()
@@ -72,7 +79,7 @@ public:
     int tries() const { return tries_; }
 private:
     std::string me_, grid_, dx_, dx_grid_, sent_, rcvd_, msg_; Stage st_ = Stage::Idle; int max_tries_, tries_ = 0; bool log_due_ = false, logged_ = false, last_send_ = false, again_ = false, rr73_done_ = false; int reopened_ = 0, limit_ = 0;
-    std::optional<Unfinished> unf_; std::optional<QsoLog> late_log_; bool resumed_ = false, waited_ = false; int64_t start_utc_ = 0; std::function<int64_t()> now_;
+    std::set<std::string> reported_; std::optional<Unfinished> unf_; std::optional<QsoLog> late_log_; bool resumed_ = false, waited_ = false; int64_t start_utc_ = 0; std::function<int64_t()> now_;
     int64_t now() const;
     bool resume(const Heard& h, bool keep_stage);
     void set(Stage s, std::string m);

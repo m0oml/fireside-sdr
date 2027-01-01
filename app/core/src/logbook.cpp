@@ -55,13 +55,16 @@ FtxMessage parse_ftx_message(const std::string& text) {
     if (w[0] == "CQ") {
         m.cq = true; i = 1; while (i < w.size() && plain_call(w[i]).empty() && w[i].find_first_of("0123456789") == std::string::npos && w[i].size() <= 4) ++i;        // CQ DX / CQ RU / CQ POTA modifiers
         if (i >= w.size() || plain_call(w[i]).empty()) return m;
+        if (w.back() == "RR73") return m;                       // "CQ CALL RR73": RR73 is a sign-off, not a grid anyone sends: a false decode
         m.from = plain_call(w[i++]); for (; i < w.size(); ++i) if (is_grid(w[i])) m.grid = w[i];
         m.ok = true; return m;
     }
     m.to = plain_call(w[0]); m.from = plain_call(w[1]); if (m.from.empty()) return FtxMessage{};
     for (size_t k = 2; k < w.size(); ++k) { if (is_grid(w[k])) m.grid = w[k]; else is_report(w[k], &m.report); }
+    if (!m.report.empty() && !plausible_report(m.report)) return FtxMessage{};   // "R+88": a false decode, not queued, hunted or answered
     m.ok = true; return m;
 }
+bool plausible_report(const std::string& report) { const int db = std::atoi(report.c_str()); return db >= -30 && db <= 49; }
 std::string ftx_line_text(const std::string& line, int* snr) {
     const size_t tilde = line.find(" ~"); if (tilde == std::string::npos || tilde < 6) return "";
     std::string text = line.substr(tilde + 2);
@@ -123,6 +126,7 @@ std::string wavelog_radio_body(const std::string& radio, double freq_hz, const s
 }
 std::string wavelog_history_path(const std::string& call) { return "/index.php/api/v2/qso?callsign=" + url_encode(upper(call)) + "&limit=1"; }
 std::string wavelog_all_qsos_path(int page, long long since) { return "/index.php/api/v2/qso?per_page=5000&page=" + std::to_string(page < 1 ? 1 : page) + (since > 0 ? "&since_id=" + std::to_string(since) : ""); }
+std::string wavelog_confirmation_path(int page, const std::string& since) { return "/index.php/api/v2/confirmation?type=lotw,qsl&per_page=1000&page=" + std::to_string(page < 1 ? 1 : page) + (since.empty() ? "" : "&since=" + url_encode(since)); }
 std::string wavelog_recent_path(int limit) { return "/index.php/api/v2/qso?limit=" + std::to_string(limit < 1 ? 1 : limit > 50 ? 50 : limit); }
 std::string wavelog_lookup_path(const std::string& call, const std::string& band, const std::string& mode, bool callbook) {
     std::string p = "/index.php/api/v2/lookup?callsign=" + url_encode(upper(call)) + "&detail=full";

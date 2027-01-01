@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "Scheduler.h"
 #include "PskPanel.h"
 #include "CatPanel.h"
 #include "fireside/tx_meter.h"
@@ -91,6 +92,14 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
         if (qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) return;                          // also ~/.local/share/fireside/transmit.log (UTC time stamp), to read back later
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/fireside"; QDir().mkpath(dir);
         QFile f(dir + "/transmit.log"); if (f.open(QIODevice::Append | QIODevice::Text)) f.write((QDateTime::currentDateTimeUtc().toString("yyyy-MM-dd HH:mm:ss.zzz ") + m + "\n").toUtf8()); });
+    scheduler_ = new Scheduler(receiver_, tx_card_); tabs_->addTab(scheduler_, "Schedule");   // the band schedule file (user 2026-12-17)
+    connect(scheduler_, &Scheduler::message, this, [this](const QString& m) { log_->appendPlainText(m); appLog("scheduler", m); });
+    tx_card_->setScheduleStatus([this] { return scheduler_->statusText(); });
+    tx_card_->setExtraAutoButtons([this](const std::string& n) -> QAbstractButton* {           // more \set_auto names: the Log tab's hunt ticks, the scheduler
+        if (n == "hunt") return log_panel_->huntBox();
+        if (n == "hunt_band") return log_panel_->huntBandBox();
+        if (n == "schedule") return scheduler_->onBox();
+        return nullptr; });
     tx_card_->setParent(receiver_); tx_card_->hide();                                       // only the owner of the pieces below
     receiver_->setTransmitParts(tx_card_->digitalPart(), tx_card_->voicePart());
     receiver_->setCwPart(tx_card_->cwPart());                                                 // CW: beside the Morse decoder

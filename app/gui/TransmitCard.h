@@ -39,6 +39,10 @@ public:
     void setConfirmForTests(bool yes) { auto_confirm_ = yes ? 1 : 0; }
     bool pttHeldForTests() const { return pttActive(); }               // any PTT source held (button, Space bar, mic)   // skip the questions (tests): 1 = answer yes
     bool busy() const { return worker_running_.load(); }
+    bool mayMoveBand() const { return !worker_running_.load() && !qsoActive() && !(ft_pending_ && !(seq_ && seq_->active())); }   // the scheduler: no over on the air, no QSO, no hand-made send queued (calling CQ may be moved: it restarts on the new band)
+    void setAutoSource(const QString& who) { auto_src_ = who; }
+    void setScheduleStatus(std::function<QString()> f) { schedule_status_ = std::move(f); }   // CAT \\get_schedule   // "CAT" or "Scheduler": who the option messages name
+    void setExtraAutoButtons(std::function<QAbstractButton*(const std::string&)> f) { extra_auto_ = std::move(f); }   // more \set_auto names (the Log tab's hunt ticks)
     bool keyedNow() const;                               // the transmitter is keyed right now (CAT get_ptt)
     void setSimulatedRadio(fireside::sim::RadioModel* m);
     void autoArm();                                      // the EEPROM check + PA bias (read-only check, ~16 s): run by itself once the radio is started (not in --simulate)
@@ -131,7 +135,7 @@ private:
     QProgressBar *fwd_, *rev_; QLabel *swr_, *lamp_, *status_, *mem_; QTimer* timer_;
     QComboBox *ft_mode_, *ft_par_; QLineEdit* ft_msg_; QSpinBox* ft_hz_; QCheckBox* ft_clear_ = nullptr; void pickClearCqHz(); QDoubleSpinBox* ft_w_; QPushButton* send_; QCheckBox* ft_repeat_; QTimer* ft_timer_;
     std::shared_ptr<fireside::txc::TxControl::FtPrepared> ft_pending_; void startSend(); void queueSend();
-    std::shared_ptr<fireside::txc::TxControl> tx_; std::thread worker_; std::atomic<bool> worker_running_{false}; int auto_confirm_ = -1; bool backup_offer_tests_ = false; std::atomic<bool> eeprom_verified_{false};
+    std::shared_ptr<fireside::txc::TxControl> tx_; std::thread worker_; std::atomic<bool> worker_running_{false}; QString auto_src_ = "CAT"; std::function<QString()> schedule_status_; std::function<QAbstractButton*(const std::string&)> extra_auto_; int auto_confirm_ = -1; bool backup_offer_tests_ = false; std::atomic<bool> eeprom_verified_{false};
     std::mutex m_; fireside::txc::Progress last_; bool have_last_ = false; int last_band_ = -1; int atu_band_ = -1, atu_ant_ = 0; bool atu_job_ = false; /* the band / antenna the ATU relays were last set for (restore, tune, arming); atu_job_: the next run() sets the relays itself */ std::array<double, fireside::txm::kBands> leak_swr_{}; /* per band: SWR on the dummy load (calibration), taken off the DISPLAY only (GUI thread) */ unsigned paused_rate_ = 0; bool paused_live_ = false; std::atomic<bool> unkey_failed_{false}; std::atomic<bool> job_tripped_{false};   // set by the core's trip hook (worker thread) during the running job
     bool ask(const QString& title, const QString& text);
     std::atomic<double> last_tx_w_{0}, unkeyed_utc_{0}, job_end_utc_{0}; std::atomic<qint64> last_tx_t_{0};

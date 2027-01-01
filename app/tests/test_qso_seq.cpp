@@ -5,6 +5,7 @@
 #include "fireside/tx_control.h"
 #include "fireside/tx_render.h"
 #include "test_util.h"
+#include "fireside/logbook.h"
 using namespace fireside;
 namespace { seq::Heard H(const char* t, int snr = -10) { return seq::parse(t, snr); } }
 
@@ -54,7 +55,7 @@ TEST(seq_gives_up_and_handles_late_double_clicks) {
     seq::Sequencer u("M0OML", "IO92");
     CHECK(u.reply_to(H("M0OML DL2AL -11", -6))); CHECK_EQ(u.next_message(), std::string("DL2AL M0OML R-06"));   // their report: our R-report
     seq::Sequencer v("M0OML", "IO92");
-    CHECK(v.reply_to(H("M0OML DL2AL R-11", -6))); CHECK_EQ(v.next_message(), std::string("DL2AL M0OML RR73")); CHECK(v.take_log());
+    v.mark_reported("DL2AL"); CHECK(v.reply_to(H("M0OML DL2AL R-11", -6))); CHECK_EQ(v.next_message(), std::string("DL2AL M0OML RR73")); CHECK(v.take_log());
     seq::Sequencer w("M0OML", "IO92"); CHECK(!w.reply_to(H("CQ M0OML IO92"))); CHECK(!w.reply_to(H("M0OML DL2AL 73")));   // myself; nothing left to answer
     seq::Sequencer x("M0OML", "IO92"); CHECK(x.reply_to(H("G4ABC DL2AL -05"))); CHECK_EQ(x.next_message(), std::string("DL2AL M0OML IO92"));   // working someone else: call them
     seq::Sequencer y("M0OML/P", "IO92"); y.reply_to(H("CQ DL2AL JO31")); CHECK(y.heard(H("M0OML/P DL2AL -10"))); CHECK_EQ(y.next_message(), std::string("DL2AL M0OML/P R-10"));
@@ -150,7 +151,7 @@ TEST(seq_a_late_rr73_while_calling_cq_is_not_a_new_qso) {   // we sent 73 and we
 }
 TEST(seq_a_refused_reply_leaves_the_qso_alone) {   // double-clicking a late "ME OTHER 73" must not wipe a finished QSO's pending log
     seq::Sequencer s("M0OML", "IO92");
-    CHECK(s.reply_to(H("M0OML DL2AL R-11", -6))); CHECK_EQ(s.next_message(), std::string("DL2AL M0OML RR73"));
+    CHECK((s.mark_reported("DL2AL"), s.reply_to(H("M0OML DL2AL R-11", -6)))); CHECK_EQ(s.next_message(), std::string("DL2AL M0OML RR73"));
     CHECK(!s.reply_to(H("M0OML G4ABC 73")));
     CHECK_EQ(s.dx(), std::string("DL2AL")); auto l = s.take_log(); CHECK(l && l->call == "DL2AL" && l->rst_rcvd == "-11");
 }
@@ -225,4 +226,16 @@ TEST(seq_listens_one_slot_before_giving_up_and_a_late_r_report_finishes_the_qso)
     CHECK_EQ(g.next_message(), std::string("S57LU M0OML RR73"));
     auto l2 = g.take_log(); CHECK(l2 && l2->rst_sent == "-17" && l2->rst_rcvd == "-04" && l2->grid == "JN76");   // what we really sent, not the late message's SNR
     seq::Sequencer c("M0OML", "IO92", 2); c.call_cq(); for (int i = 0; i < 20; ++i) { CHECK(!c.wait_before_giving_up()); if (c.next_message().empty()) break; }   // CQ never waits
+}
+
+TEST(seq_false_decodes_are_not_answered) {   // C40OKT "R+88" was logged 2026-12-22; "CQ V58OKJ RR73" was hunted 2026-12-27
+    CHECK(!H("M0OML C40OKT R+88").ok); CHECK(!H("M0OML C40OKT +50").ok); CHECK(!H("M0OML C40OKT -31").ok); CHECK(H("M0OML C40OKT +49").ok); CHECK(H("M0OML C40OKT -30").ok);
+    CHECK(!logbook::parse_ftx_message("M0OML C40OKT R+88").ok);
+    CHECK(!H("CQ V58OKJ RR73").ok); CHECK(!logbook::parse_ftx_message("CQ DX V58OKJ RR73").ok); CHECK(H("CQ V58OKJ JG87").ok);
+    seq::Sequencer s("M0OML", "IO92");
+    CHECK(!s.reply_to(H("M0OML DL2AL R-11"))); CHECK(!s.active()); CHECK(!s.take_log());        // out of the blue
+    s.call_cq(); s.next_message(); CHECK(!s.heard(H("M0OML DL2AL R-11"))); CHECK(s.stage() == seq::Stage::Cq);
+    CHECK(s.reply_to(H("CQ DL2AL JO31"))); s.next_message(); CHECK(!s.heard(H("M0OML DL2AL R-11"))); CHECK(s.stage() == seq::Stage::CalledDx);   // only our grid went out
+    CHECK(s.heard(H("M0OML DL2AL -11", -6))); CHECK_EQ(s.next_message(), std::string("DL2AL M0OML R-06"));
+    s.cancel(); CHECK(s.reply_to(H("M0OML DL2AL R-11"))); CHECK_EQ(s.next_message(), std::string("DL2AL M0OML RR73"));   // they have had our report
 }

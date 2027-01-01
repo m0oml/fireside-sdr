@@ -24,6 +24,7 @@ bool valid_call(const std::string& c);                 // letters/digits and '/'
 // One FT8/FT4 message ("CQ DX K1ABC FN42", "M0OML DL2AL -07", "DL2AL M0OML R-12"): who sent it, to whom, and any grid / report in it.
 struct FtxMessage { std::string from, to, grid, report; bool cq = false; bool ok = false; };
 FtxMessage parse_ftx_message(const std::string& text);
+bool plausible_report(const std::string& report);   // an FT8/FT4 report in the range real ones have (-30..+49 dB); outside it is a false decode
 std::string ftx_line_text(const std::string& decoder_line, int* snr = nullptr);   // the message part of "HHMMSS  -6  0.7  683 ~  CQ TA6CQ KN70" (and its SNR); "" when the line is not a decode
 std::string adif_field(const std::string& name, const std::string& value);   // "<NAME:len>value" (empty value -> "")
 std::string adif_record(const Qso& q);                 // one record ending in <eor>; throws std::invalid_argument for a bad QSO (no call, no frequency, no time, off-band)
@@ -39,6 +40,7 @@ std::string url_encode(const std::string& s);
 std::string wavelog_adif_import_body(int station_profile_id, const std::string& adif_records, bool dryrun);       // POST kWavelogQsoPath; dryrun = parse only, store nothing
 std::string wavelog_radio_body(const std::string& radio_name, double freq_hz, const std::string& mode, double power_w = 0);   // POST kWavelogRadioPath (token scope radio:write); power in whole watts, left out when below 0.5 W (unknown)
 std::string wavelog_all_qsos_path(int page, long long since_id = 0);   // the log, 5000 QSOs a page (GET, read-only; page from 1), only QSOs with id > since_id when > 0: for the new DXCC / grid tags
+std::string wavelog_confirmation_path(int page, const std::string& since);   // LoTW and card confirmations; since: "yyyy-MM-dd" or "" for all
 std::string wavelog_recent_path(int limit);   // the newest QSOs of the account (GET, read-only), 1..50
 std::string wavelog_lookup_path(const std::string& callsign, const std::string& band, const std::string& mode, bool callbook = false);   // callbook=true also asks Wavelog's configured callbook (name, QTH): one extra upstream request
 std::string wavelog_history_path(const std::string& callsign);                                                    // GET: the newest QSO with that callsign (limit=1); meta.total is how many there are   // GET, full path with query string (callsign upper-cased and escaped)

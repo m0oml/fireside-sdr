@@ -55,8 +55,6 @@ TEST(worked_index_tags_the_most_valuable_new_thing) {
     for (int t = 0; t <= 9; ++t) CHECK(std::string(award::tag_text(t)).size() <= 15);          // fits the decoder's tag column
 }
 TEST(confirmed_dxcc_counts_lotw_and_cards_only_and_the_rest_is_needed) {
-    CHECK(award::qsl_received("Y")); CHECK(award::qsl_received("y"));
-    for (const char* no : {"N", "R", "I", "V", "", "YES"}) CHECK(!award::qsl_received(no));     // "R" = requested (pending): not confirmed
     award::ConfirmedDxcc c;
     CHECK(c.needed("DL2AL")); CHECK_EQ(c.count(), size_t(0));                                // nothing confirmed yet: every known entity is needed
     c.add("DL2AL"); c.add("DK0ULR"); c.add("IT9ABC");                                        // Germany twice, Sicily counts for Italy

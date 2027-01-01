@@ -71,7 +71,8 @@ Heard parse(const std::string& text, int snr) {
     if (w.size() >= 3) {
         const std::string& p = w[2]; bool r = false;
         if (p == "RR73") h.rr73 = true; else if (p == "RRR") h.rrr = true; else if (p == "73") h.seventy3 = true;
-        else if (report(p, h.report, r)) h.r_report = r; else if (grid4(p)) h.grid = p;
+        else if (report(p, h.report, r)) { h.r_report = r; if (!logbook::plausible_report(h.report)) return h; }   // impossible: a false decode (ok stays false)
+        else if (grid4(p)) h.grid = p;
     }
     h.ok = true; return h;
 }
@@ -109,8 +110,12 @@ bool Sequencer::cancel(bool forget_late) {
 }
 void Sequencer::call_cq(const std::string& text) { resumed_ = false; start_utc_ = 0; dx_.clear(); dx_grid_.clear(); sent_.clear(); rcvd_.clear(); logged_ = false; log_due_ = false; rr73_done_ = false; reopened_ = 0; set(Stage::Cq, text.empty() ? "CQ " + me_ + " " + grid_ : text); }
 
+bool Sequencer::unprompted_r(const Heard& h) const { return h.ok && h.r_report && to_me(h) && !reported_.count(base(h.from)); }
+void Sequencer::mark_reported(const std::string& call) { reported_.insert(base(call)); }
+
 bool Sequencer::reply_to(const Heard& h) {
     if (!h.ok || h.from.empty() || base(h.from) == base(me_)) return false;
+    if (unprompted_r(h)) return false;                                                               // their R-report answers a report we never sent
     resumed_ = false;
     if (resume(h, false)) return true;                                                                // a double-click on the late RR73 / 73 of a QSO we gave up on
     if (to_me(h) && h.seventy3) return false;                                                         // their 73: nothing to answer (checked before any state changes)
@@ -142,6 +147,7 @@ bool Sequencer::heard(const Heard& h) {
     const std::string pre = dx_ + " " + me_ + " ";
     switch (st_) {
         case Stage::CalledDx:
+            if (unprompted_r(h)) return false;                                                          // we have only sent our grid: nothing to acknowledge
             if (!h.report.empty() && !h.r_report) { rcvd_ = h.report; sent_ = report_text(h.snr); set(Stage::SentRReport, pre + "R" + sent_); return true; }
             if (h.r_report) { rcvd_ = h.report; sent_ = report_text(h.snr); set(Stage::SentRR73, pre + "RR73"); log_due_ = true; return true; }
             if (h.rr73 || h.rrr) { set(Stage::Sent73, pre + "73"); last_send_ = true; log_due_ = true; return true; }
@@ -177,6 +183,7 @@ std::string Sequencer::next_message() {
     }
     if (st_ != Stage::Cq && !dx_.empty() && start_utc_ == 0) start_utc_ = now();                  // the QSO starts with our first message to them   // CQ: up to 12 overs (6 min of FT8, like WSJT-X's watchdog)
     ++tries_;
+    if (st_ == Stage::SentReport || st_ == Stage::SentRReport) mark_reported(dx_);                  // our report goes out now
     return msg_;
 }
 std::optional<QsoLog> Sequencer::take_log() {

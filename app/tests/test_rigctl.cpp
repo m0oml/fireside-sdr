@@ -173,3 +173,26 @@ TEST(rigctl_auto_options_go_only_through_the_auto_control) {
     CHECK_EQ(s.feed("\\set_auto needed 0\n"), std::string("RPRT 0\n")); CHECK(!a.needed);   // off is never refused
     Session none(r); CHECK_EQ(none.feed("\\set_auto seq 1\n"), std::string("RPRT -11\n")); CHECK_EQ(none.feed("\\get_auto seq\n"), std::string("RPRT -11\n"));
 }
+namespace {
+struct FakeCommands : FakeAuto {
+    std::string last; int code = kOk;
+    int command(const std::string& n, const std::vector<std::string>& a, std::string& r) override {
+        last = n; for (const auto& x : a) last += "|" + x;
+        if (n == "get_state") r = "{\"tx\":false}";
+        return code;
+    }
+};
+}  // namespace
+TEST(rigctl_calling_commands_go_to_the_app) {
+    FakeRig r; FakeCommands a; Session s(r, nullptr, 1, &a);
+    CHECK_EQ(s.feed("\\get_state\n"), std::string("{\"tx\":false}\n"));
+    CHECK_EQ(s.feed("\\call DL5CAT 1200 even\n"), std::string("RPRT 0\n")); CHECK_EQ(a.last, std::string("call|DL5CAT|1200|even"));
+    CHECK_EQ(s.feed("\\ignore entity Central African Republic\n"), std::string("RPRT 0\n")); CHECK_EQ(a.last, std::string("ignore|entity|Central|African|Republic"));
+    CHECK_EQ(s.feed("\\skip TL8GD 30 q\n"), std::string("RPRT 0\n")); CHECK_EQ(a.last, std::string("skip|TL8GD|30")); CHECK(s.closed());
+    Session t(r, nullptr, 2, &a);
+    CHECK_EQ(t.feed("\\set_mode FT4\n"), std::string("RPRT 0\n")); CHECK_EQ(a.last, std::string("set_mode|FT4")); CHECK_EQ(r.mode_sets, 0);
+    CHECK(!t.subscribed()); CHECK_EQ(t.feed("\\subscribe decodes\n"), std::string("RPRT 0\n")); CHECK(t.subscribed());
+    CHECK_EQ(t.feed("\\unsubscribe\n"), std::string("RPRT 0\n")); CHECK(!t.subscribed()); CHECK_EQ(t.feed("\\subscribe nothing\n"), std::string("RPRT -1\n"));
+    a.code = kERejected; CHECK_EQ(t.feed("\\call DL5CAT\n"), std::string("RPRT -9\n"));
+    Session none(r); CHECK_EQ(none.feed("\\get_state\n"), std::string("RPRT -11\n")); CHECK_EQ(none.feed("\\call DL5CAT\n"), std::string("RPRT -11\n"));
+}

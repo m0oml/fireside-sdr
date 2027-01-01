@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <set>
 #include <string>
+#include <vector>
 #include <utility>
 
 namespace fireside::award {
@@ -24,6 +25,8 @@ public:
     size_t qsos() const { return qsos_; }
     size_t dxcc_count() const { return dxcc_.size(); }
     size_t grid_count() const { return grid_.size(); }
+    bool worked(const std::string& entity) const { return dxcc_.count(entity); }
+    std::vector<std::string> bands_of(const std::string& entity) const { std::vector<std::string> o; for (const auto& b : dxcc_band_) if (b.first == entity && !b.second.empty()) o.push_back(b.second); return o; }
 private:
     using Key = std::pair<std::string, std::string>;   // (value, band)
     std::set<std::string> dxcc_, cont_, grid_; std::set<int> cq_, itu_; std::set<Key> dxcc_band_, grid_band_;
@@ -40,6 +43,8 @@ public:
     bool needed(const std::string& call, const std::string& grid = "") const;   // grid: the one sent on air, for cty.dat exact entries (dxcc.h)
     bool needed_on_band(const std::string& call, const std::string& band, const std::string& grid = "") const;   // the entity is not confirmed on this band (also true when not confirmed at all)
     size_t count() const { return dxcc_.size(); }
+    std::vector<std::string> bands_of(const std::string& entity) const { std::vector<std::string> o; for (const auto& b : band_) if (b.first == entity && !b.second.empty()) o.push_back(b.second); return o; }
+    bool has(const std::string& entity) const { return dxcc_.count(entity); }
     bool has_bands() const { return !band_.empty(); }   // false: no confirmed QSO came with a band, so the by-band answer means nothing
 private:
     std::set<std::string> dxcc_; std::set<std::pair<std::string, std::string>> band_;

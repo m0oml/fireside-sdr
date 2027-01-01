@@ -23,6 +23,7 @@ public:
     int dxccNeedKind(const QString& call) const;          // 1: needed DXCC (hunt ticked, entity not confirmed); 2: DXCC new band (that tick, not confirmed on the dial's band); 0: neither, or confirmations not read
     void setHuntBand(bool on);
     QString confirmedStatus() const;
+    QJsonObject entityStatus(const QString& entity) const;   // CAT \get_needed: the entity's confirmed and worked bands (null: not read yet)
     void setConfirmedForTests(const QStringList& calls);
     QCheckBox* huntBox() const { return hunt_; } QCheckBox* huntBandBox() const { return hunt_band_; }   // CAT / scheduler names "hunt", "hunt_band"
     void setHunt(bool on);                                // the "Hunt needed DXCC" tick

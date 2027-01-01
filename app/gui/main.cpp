@@ -611,6 +611,26 @@ int main(int argc, char** argv) {
         ask("F 7074000\n", "\n"); step("CAT tuning feeds band memory", std::fabs(r->bandMemory(3).hz - 7.074e6) < 1);
         for (int i = 0; i < 120; ++i) { QApplication::processEvents(); QThread::msleep(10); if (c->statusText().contains("commands")) break; }
         step("status shows the client and the refusal", c->statusText().contains("1 program connected") && c->statusText().contains("refused: 1"));
+        {   // the calling commands: state, needed, ignore, skip, band and mode, the decode stream (transmit: --smoke-tx)
+            auto* tc = w.transmitCard();
+            step("\\get_state is one JSON line", ask("\\get_state\n", "}\n").startsWith("{") && got.contains("\"freq_hz\":7074000") && got.contains("\"qso\":null"));
+            step("\\set_band goes to the band's FT8 dial", ask("\\set_band 20m\n", "\n") == "RPRT 0\n" && std::fabs(r->dialHz() - 14.074e6) < 1 && r->decoderIndex() == 4);
+            step("\\set_mode FT4", ask("\\set_mode FT4\n", "\n") == "RPRT 0\n" && std::fabs(r->dialHz() - 14.080e6) < 1 && r->decoderIndex() == 5);
+            step("\\set_band 40 FT8", ask("\\set_band 40 FT8\n", "\n") == "RPRT 0\n" && std::fabs(r->dialHz() - 7.074e6) < 1 && r->decoderIndex() == 4);
+            step("\\set_band unknown", ask("\\set_band 11m\n", "\n") == "RPRT -1\n");
+            step("\\call refused without transmit", ask("\\call DL5CAT\n", "\n") == "RPRT -9\n" && !w.simRadio()->keyed && !tc->busy());
+            step("\\subscribe decodes", ask("\\subscribe decodes\n", "\n") == "RPRT 0\n");
+            got.clear(); r->addDecodedText("120000 -10  0.1 1500 ~  CQ DL9XX JO40\n");
+            for (int i = 0; i < 200 && !got.contains("\n"); ++i) { QApplication::processEvents(); s.waitForReadyRead(5); got += s.readAll(); }
+            step("each decode arrives as JSON", got.contains("\"from\":\"DL9XX\"") && got.contains("\"snr\":-10") && got.contains("\"df\":1500") && got.contains("\"cq\":true") && got.contains("Germany"));
+            ask("\\unsubscribe\n", "\n");
+            step("\\ignore a call and a country", ask("\\ignore TL8GD\n", "\n") == "RPRT 0\n" && ask("\\ignore entity central african republic\n", "\n") == "RPRT 0\n"
+                 && ask("\\get_ignored\n", "}\n").contains("TL8GD") && got.contains("Central African Republic") && r->isIgnored("TL8ZZ"));
+            step("\\unignore", ask("\\unignore entity Central African Republic\n", "\n") == "RPRT 0\n" && !r->isIgnored("TL8ZZ") && r->isIgnored("TL8GD"));
+            step("\\get_needed answers with the entity", ask("\\get_needed DL9XX\n", "}\n").contains("Germany") && got.contains("\"confirmed\":null"));
+            r->clearCallers(); r->addDecodedText("120015 -10  0.1 1500 ~  M0OML DL7SKP JO40\n"); const bool had = r->callersText().contains("DL7SKP");
+            step("\\skip takes a station off the queue and keeps it off", ask("\\skip DL7SKP 30\n", "\n") == "RPRT 0\n" && !r->callersText().contains("DL7SKP") && (r->addDecodedText("120030 -10  0.1 1500 ~  M0OML DL7SKP JO40\n"), !r->callersText().contains("DL7SKP")) && (had || r->myCall() != "M0OML"));
+        }
         s.write("q\n"); for (int i = 0; i < 200 && c->clients() > 0; ++i) { QApplication::processEvents(); s.waitForReadyRead(5); }
         step("quit closes the connection", c->clients() == 0);
         c->stopServer(); step("stops", !c->listening());
@@ -1330,6 +1350,15 @@ int main(int argc, char** argv) {
                         step("outside the amateur bands refused", ask(b, "T 1\n") == "RPRT -9\n" && !w.simRadio()->keyed);
                         rx->setDialHz(14.074e6); pump(5);
                         step("every over keyed and unkeyed through the gate", (count(1292) - m0) % 2 == 0 && !w.simRadio()->keyed);
+                        {   // CAT \call: no tick needed; any station, heard or not; one QSO at a time; skip and ignore
+                            tc->extAllowBox()->setChecked(false); rx->setDecoderIndex(4); rx->setDialHz(14.074e6); pump(5);
+                            step("CAT \\call a station never heard", ask(b, "\\call DL5CAT 1200 even\n") == "RPRT 0\n" && tc->qsoPartnerNow() == "DL5CAT" && tc->txAudioHz() == 1200 && tc->ourParity() == 1 && tc->messageText().startsWith("DL5CAT "));
+                            step("a second call during the QSO is refused", ask(b, "\\call DL6CAT\n") == "RPRT -9\n" && tc->qsoPartnerNow() == "DL5CAT");
+                            step("\\get_state shows the QSO", ask(b, "\\get_state\n").contains("\"call\":\"DL5CAT\""));
+                            step("\\skip ends it", ask(b, "\\skip DL5CAT\n") == "RPRT 0\n" && tc->qsoPartnerNow().isEmpty() && wait_keyed(false));
+                            step("an ignored station is not called", ask(b, "\\ignore DL5CAT\n") == "RPRT 0\n" && ask(b, "\\call DL5CAT\n") == "RPRT -9\n" && tc->qsoPartnerNow().isEmpty());
+                            tc->stopButton()->click(); pump(5);
+                        }
                         tc->extAllowBox()->setChecked(false); b.abort(); cp->stopServer(); w.audioPanel()->setExternalInputFactoryForTests({});
                     }
                     {   // a safety stop (here: a power limit on the fixed simulated reading) shows the red box above the tabs for 5 s; a normal end does not

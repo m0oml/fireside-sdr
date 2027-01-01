@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "CatCommands.h"
 #include "Scheduler.h"
 #include "PskPanel.h"
 #include "CatPanel.h"
@@ -95,6 +96,9 @@ MainWindow::MainWindow(bool enableAudio, bool threaded, bool simulate, QWidget* 
     scheduler_ = new Scheduler(receiver_, tx_card_); tabs_->addTab(scheduler_, "Schedule");   // the band schedule file (user 2026-12-17)
     connect(scheduler_, &Scheduler::message, this, [this](const QString& m) { log_->appendPlainText(m); appLog("scheduler", m); });
     tx_card_->setScheduleStatus([this] { return scheduler_->statusText(); });
+    cat_commands_ = std::make_unique<CatCommands>(receiver_, tx_card_, log_panel_, scheduler_);   // CAT: state, decodes, call / skip / ignore, band
+    tx_card_->setCatCommands([this](const std::string& n, const std::vector<std::string>& a, std::string& r) { return cat_commands_->command(n, a, r); });
+    connect(receiver_, &ReceiverPanel::ftxDecoded, this, [this](const QString& line) { if (cat_ && cat_->hasSubscribers()) cat_->broadcast(cat_commands_->decodeJson(line)); });
     tx_card_->setExtraAutoButtons([this](const std::string& n) -> QAbstractButton* {           // more \set_auto names: the Log tab's hunt ticks, the scheduler
         if (n == "hunt") return log_panel_->huntBox();
         if (n == "hunt_band") return log_panel_->huntBandBox();

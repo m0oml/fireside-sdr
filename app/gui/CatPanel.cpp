@@ -41,6 +41,7 @@ struct CatPanel::AutoFwd : fireside::rigctl::AutoControl {
     int get_power(const std::string& n, double& w) override { return p->auto_ ? p->auto_->get_power(n, w) : fireside::rigctl::kENavail; }
     int set_power(const std::string& n, double w) override { return p->auto_ ? p->auto_->set_power(n, w) : fireside::rigctl::kENavail; }
     int get_schedule(std::string& s) override { return p->auto_ ? p->auto_->get_schedule(s) : fireside::rigctl::kENavail; }
+    int command(const std::string& n, const std::vector<std::string>& a, std::string& r) override { return p->auto_ ? p->auto_->command(n, a, r) : fireside::rigctl::kENavail; }
 };
 
 static bool no_settings() { return qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS"); }
@@ -51,12 +52,12 @@ CatPanel::CatPanel(ReceiverPanel* rx, std::function<bool()> keyed, std::function
     auto* col = new QVBoxLayout(this); col->setContentsMargins(0, 0, 0, 0); col->setSpacing(6);
     auto* row = new QHBoxLayout; row->setSpacing(8);
     enable_ = new QCheckBox("CAT server for other programs (Hamlib NET rigctl)");
-    enable_->setToolTip("Lets WSJT-X, JTDX, fldigi, GridTracker, WaveLogGate and other Hamlib programs read and set the frequency and mode. This computer only (127.0.0.1). They can key the radio only while \"Let other programs key\" is ticked on the Transmit card.");
+    enable_->setToolTip("Lets WSJT-X, JTDX, fldigi, GridTracker, WaveLogGate and other Hamlib programs read and set the frequency and mode. This computer only (127.0.0.1). Their PTT can key only while \"Let other programs key\" is ticked; Fireside's own \\call command needs no tick.");
     port_ = new QSpinBox; port_->setRange(1024, 65535); port_->setValue(fireside::rigctl::kDefaultPort); port_->setPrefix("port ");
     row->addWidget(enable_); row->addWidget(port_); row->addStretch(1); col->addLayout(row);
     status_ = new QLabel; status_->setObjectName("muted"); status_->setWordWrap(true); col->addWidget(status_);
     auto* help = new QLabel(QString("In the other program pick the rig \"Hamlib NET rigctl\" (model 2) with the address 127.0.0.1:%1, PTT method CAT, Split None. "
-                                    "Its transmit requests are refused unless \"Let other programs key\" is ticked on the Transmit card (never remembered). "
+                                    "Its PTT requests are refused unless \"Let other programs key\" is ticked on the Transmit card (never remembered). Fireside's own \\call command needs no tick (see CAT-GUIDE.md). "
                                     "Audio: it records \"Monitor of Fireside RX audio\" and plays into \"Fireside TX audio\" (Audio tab).").arg(fireside::rigctl::kDefaultPort));
     help->setObjectName("muted"); help->setWordWrap(true); col->addWidget(help);
     connect(server_, &QTcpServer::newConnection, this, &CatPanel::onNewConnection);
@@ -109,6 +110,11 @@ void CatPanel::onReadyRead(QTcpSocket* s) {
     if (sess.closed()) s->disconnectFromHost();
 }
 
+bool CatPanel::hasSubscribers() const { for (const auto& [s, sess] : sessions_) if (sess->subscribed()) return true; return false; }
+void CatPanel::broadcast(const QByteArray& line) {
+    if (line.isEmpty()) return;
+    for (const auto& [s, sess] : sessions_) if (sess->subscribed() && s->bytesToWrite() < 1 << 20) s->write(line);   // a client that has stopped reading misses lines rather than growing without limit
+}
 void CatPanel::release(QTcpSocket* s) { auto it = ids_.find(s); if (ptt_ && it != ids_.end()) ptt_->request_ptt(it->second, false); }   // gone: never left keyed
 QString CatPanel::statusText() const { return status_->text(); }
 void CatPanel::updateStatus() {

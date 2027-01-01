@@ -12,6 +12,7 @@ const DxccEntry* dxcc_lookup(const std::string& callsign);                      
 // "G4ABC/EA8" count for EA8; /P, /M, /QRP, /A, /B, /LH and a call-area digit ("W1AW/4") are ignored; /MM and /AM (maritime and aeronautical mobile) count for no entity.
 struct Entity { bool ok = false; std::string dxcc, cont; int cq = 0, itu = 0; };
 Entity dxcc_entity(const std::string& callsign);
+std::string dxcc_entity_name(const std::string& name);   // a DXCC entity named in any case, as cty.dat spells it; "" if there is none
 // The same, with the locator the station sent on air ("" = not known). cty.dat's exact-call entries say where a station once operated (EA4HUK: Ceuta & Melilla),
 // but many of them live elsewhere and use the same call at home: when the grid is nearer the callsign's prefix country than the exact entry's, the prefix wins
 // (2026-12-13: EA4HUK in IN80, Madrid, was hunted as a new band for Ceuta & Melilla).

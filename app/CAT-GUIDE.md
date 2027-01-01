@@ -114,6 +114,33 @@ Example: 60 W for FT8, then Auto CQ off:
 printf '\\set_power ft 60\n\\set_auto cq 0\nq\n' | nc 127.0.0.1 4532
 ```
 
+## Calling stations and reading what is heard
+Fireside's own commands, for a program that watches the band and picks stations. Send them over a plain connection, one per line.
+
+> **`\call` transmits, and needs no permission tick** ("Let other programs key" is about `T 1` only). Any program on this computer that can reach the CAT port can make Fireside call a station while transmit is ready. Untick the CAT server on the Device tab if you don't want that.
+
+| Command | What it does |
+|---|---|
+| `\get_state` | One JSON line: frequency, band, mode, our slot and audio Hz, transmitting, transmit ready, the QSO (call, stage, try, message), the queue, the auto options, power, schedule, last status message |
+| `\subscribe decodes` | Streams one JSON line for each FT8 / FT4 message from another station: time, SNR, DT, DF, text, from, to, CQ, grid, country, `need` (`needed` / `new band`, as the hunt ticks have it), `tag`, `worked` (0 no, 1 other band or mode, 2 this one, null not known yet), ignored. `\unsubscribe` ends it |
+| `\get_needed <call>` | One JSON line: the station's country, the bands it is confirmed and worked on (null until read from Wavelog) |
+| `\call <call> [Hz] [even\|odd]` | Call the station, as double-clicking it. **Any station, heard or not.** Hz: your audio frequency (default: Clear freq, else the box). even / odd: **their** slot, used only if they have not just been heard |
+| `\skip <call> [minutes]` | As the queue's ✕ (default 10 minutes); ends the QSO if it is with them |
+| `\ignore <call>` / `\ignore entity <country>` | Never hunt, call by `\call`, or answer automatically. Country names as in the decode stream, e.g. `\ignore entity Central African Republic` |
+| `\unignore ...` / `\get_ignored` | Take one off the list / show it |
+| `\set_band <band> [FT8\|FT4]` | That band's FT8 or FT4 dial, e.g. `\set_band 20m FT4` |
+| `\set_mode FT8` / `FT4` | The same on the current band |
+
+- **`\call` is refused** (`RPRT -9`, reason on the status line and in `\get_state`'s `message`) during a QSO, when transmit is not ready, outside FT8 / FT4, while the WSPR beacon runs, for an ignored station, and for 30 minutes after a `\call` to that station got no answer. It turns **Auto sequence + log** on if it was off. A running CQ gives way to it.
+- **Same limits as ever:** 6 tries, the power, SWR and time limits, and **Stop** (`\set_auto stop 1`).
+- **Not heard:** with no slot given and nothing heard from them, your current slot is used.
+- **Band and mode changes** are refused during an over or a QSO. Like a change by hand, they pause the band schedule.
+- **Ignore list:** kept in `~/.config/fireside/ignore.txt` (read at start-up). A station you double-click yourself is still called, and one that answers your CQ is still worked.
+
+```
+printf '\\set_band 20m FT8\n\\call DL5XYZ\n\\get_state\nq\n' | nc 127.0.0.1 4532
+```
+
 ## Band schedule
 
 | Command | What it does |

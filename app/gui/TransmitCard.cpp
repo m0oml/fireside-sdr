@@ -268,6 +268,7 @@ struct TransmitCard::CatAuto : rigctl::AutoControl {
     int set_auto(const std::string& n, bool on) override { return c->catSetAuto(n, on); }
     int get_power(const std::string& n, double& w) override { QDoubleSpinBox* b = c->catPowerBox(n); if (!b) return rigctl::kEInval; w = b->value(); return rigctl::kOk; }
     int set_power(const std::string& n, double w) override { return c->catSetPower(n, w); }
+    int command(const std::string& n, const std::vector<std::string>& a, std::string& r) override { return c->cat_commands_ ? c->cat_commands_(n, a, r) : rigctl::kENavail; }
     int get_schedule(std::string& s) override { if (!c->schedule_status_) return rigctl::kENavail; s = c->schedule_status_().toStdString(); return rigctl::kOk; }
 };
 QDoubleSpinBox* TransmitCard::catPowerBox(const std::string& n) const {   // the CAT names of the card's power boxes (user 2026-12-11)
@@ -604,6 +605,44 @@ void TransmitCard::replyTo(const QString& line) {
     ft_timer_->stop(); ft_pending_.reset();
     if (tx_ && tx_->armed() && !worker_running_) queueSend(); else report(QString("Reply ready: %1 (%2). Transmit is not ready yet.").arg(ft_msg_->text(), ft_par_->currentText()));
 }
+bool TransmitCard::catCall(const QString& call, int df, int their_parity, QString& why) {
+    const bool ft4 = rx_->decoderIndex() == 5;
+    const auto refuse = [&](const QString& r) { why = r; report(QString("CAT: call %1 refused: %2").arg(call, r)); return false; };
+    if (rx_->decoderIndex() != 4 && !ft4) return refuse("FT8 or FT4 is not selected");
+    if (rx_->isIgnored(call)) return refuse("it is on the ignore list");
+    if (!transmitReady()) return refuse("transmit is not ready");
+    if (wspr_on_) return refuse("the WSPR beacon is on");
+    if (qsoActive()) return refuse("a QSO is running");
+    const qint64 rest = cat_rest_.value(call, 0), now = QDateTime::currentMSecsSinceEpoch();
+    if (rest > now) return refuse(QString("no answer last time: resting %1 min more").arg((rest - now + 59999) / 60000));
+    if (!haveStation()) return refuse("no callsign and locator set");
+    if (!auto_seq_->isChecked()) { report("CAT: Auto sequence on, for the call"); auto_seq_->click(); }
+    const auto heard = rx_->lastHeard(call);
+    int snr = -15; fireside::seq::Heard h;
+    if (heard.ms) h = fireside::seq::parse(fireside::logbook::ftx_line_text(heard.line.toStdString(), &snr), snr);
+    const bool fresh = heard.ms && now - heard.ms < 60000;
+    const int theirs = fresh ? line_parity(heard.line, ft4) : their_parity >= 0 ? their_parity : heard.ms ? line_parity(heard.line, ft4) : 1 - ft_par_->currentIndex();
+    QString line = heard.line;
+    if (!fresh || !(h.ok && (h.cq || h.to == rx_->myCall().toStdString()))) {   // not just heard calling CQ or calling us: as if they had called CQ in their slot
+        const double slot = ft4 ? 7.5 : 15.0; qint64 n = qint64(std::floor(now / 1000.0 / slot)); if (int(n % 2) != theirs) --n;
+        line = QString("%1 %2  0.0 1500 ~  CQ %3 %4").arg(QDateTime::fromMSecsSinceEpoch(qint64(n * slot * 1000), Qt::UTC).toString("HHmmss")).arg(snr, 3).arg(call, rx_->heardGrid(call).left(4)).trimmed();
+    }
+    const int was_hz = ft_hz_->value();
+    { QSignalBlocker b(ft_par_); ft_par_->setCurrentIndex(1 - theirs); }
+    if (df > 0) ft_hz_->setValue(df); else pickClearCqHz();
+    odd_call_ = call; odd_call_ms_ = now;                                  // named by the program: the "click again" guards are for a stray double-click
+    replyTo(line);
+    if (!seq_ || !seq_->active() || !QString::fromStdString(seq_->dx()).contains(call)) { ft_hz_->setValue(was_hz); return refuse("the sequencer would not take it (see the status)"); }
+    cat_called_ = call; report(QString("CAT: calling %1: %2").arg(call, ft_msg_->text()));
+    return true;
+}
+QString TransmitCard::qsoPartnerNow() const { return qsoActive() ? QString::fromStdString(seq_->dx()) : QString(); }
+QString TransmitCard::qsoStageNow() const { return seq_ ? QString(fireside::seq::stage_name(seq_->stage())) : QString(); }
+int TransmitCard::qsoTriesNow() const { return seq_ ? seq_->tries() : 0; }
+bool TransmitCard::transmitReady() const { return tx_ && tx_->armed(); }
+int TransmitCard::ourParity() const { return ft_par_->currentIndex(); }
+int TransmitCard::txAudioHz() const { return ft_hz_->value(); }
+double TransmitCard::ftPowerW() const { return ft_w_->value(); }
 void TransmitCard::heardLine(const QString& line) {
     if (auto_seq_->isChecked() && !auto_hold_ && !rx_hold_ && !(seq_ && seq_->active()) && !worker_running_ && !ft_pending_ && tx_ && tx_->armed()) {   // idle and someone calls us: answer (the queue's top) by itself
         follow_pending_ = true; QTimer::singleShot(300, this, [this, g = stop_gen_] { if (g == stop_gen_) autoNext(); });   // after the line has joined the queue
@@ -663,7 +702,8 @@ void TransmitCard::noteSeqEnd(bool may_continue) {      // the sequence has ende
     const bool logged = dx == logged_for_;
     if (!logged && seq_->stage() != fireside::seq::Stage::GaveUp) return;                // stopped before anything was logged: nothing to announce
     if (!logged && seq_->unfinished()) { gave_up_call_ = dx; gave_up_hz_ = ft_hz_->value(); }   // for a late RR73: our 73 goes out where they listened
-    ended_for_ = dx; emit qsoEnded(dx, logged);
+    ended_for_ = dx; if (!logged && dx == cat_called_) cat_rest_[dx] = QDateTime::currentMSecsSinceEpoch() + 30 * 60000;   // given up: rests 30 min, as a hunted station
+    emit qsoEnded(dx, logged);
     if (may_continue) { follow_pending_ = true; QTimer::singleShot(300, this, [this] { autoNext(); }); }
 }
 void TransmitCard::cancelQso(const QString& call) {

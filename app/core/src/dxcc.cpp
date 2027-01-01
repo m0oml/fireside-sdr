@@ -55,6 +55,12 @@ Entity dxcc_entity(const std::string& in) {
     const DxccEntry* e = dxcc_lookup(pre); if (!e) return out;
     out = {true, e->dxcc, e->cont, e->cq, e->itu}; return out;
 }
+std::string dxcc_entity_name(const std::string& name) {
+    auto lower = [](const std::string& s) { std::string o; for (char c : s) o += char(std::tolower(static_cast<unsigned char>(c))); return o; };
+    const std::string want = lower(name); if (want.empty()) return "";
+    for (const auto& e : kTable) if (lower(e.dxcc) == want) return e.dxcc;
+    return "";
+}
 namespace {
 const DxccEntry* entity_position(const std::string& dxcc) { for (const auto& e : kTable) if (dxcc == e.dxcc) return &e; return nullptr; }
 double km_between(double la1, double lo1, double la2, double lo2) {

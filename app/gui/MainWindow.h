@@ -14,6 +14,7 @@ class LogPanel;
 class TxPanel; class TransmitCard;
 class HardwareDayPanel;
 
+class CatCommands;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -47,6 +48,8 @@ public:
     QLabel* supplyLabel() const { return psu_; } QLabel* paTempLabel() const { return pa_temp_; } QLabel* falseDecodesLabel() const { return false_; }
     void pollStatusBar();                                  // the status bar: supply volts, PA temperature (READ_PA_ADC, read-only), false decodes dropped
 private:
+    std::unique_ptr<CatCommands> cat_commands_;
+
     QLabel *psu_ = nullptr, *pa_temp_ = nullptr, *false_ = nullptr; double rx_avg_v_ = 0, tx_sum_v_ = 0, last_tx_v_ = 0; int tx_n_v_ = 0; bool was_keyed_ = false;   // receive: smoothed as FlexRadio did; transmit: the over's average at the PA (user 2026-12-02)
     void applyExternal(bool on, bool restoring = false);   // the decoder card's "External program" switch
     int ext_prev_decoder_ = 0; bool ext_prev_seq_ = true, ext_prev_upload_ = false, ext_prev_data_ = false;

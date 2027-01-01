@@ -635,6 +635,14 @@ void LogPanel::fetchConfirmedPage(int page, std::shared_ptr<ConfLoad> load) {
         conf_state_->setText(QString("Confirmations read %1 UTC: %2 DXCC entities confirmed (LoTW or card) in %3 QSOs%4").arg(QDateTime::currentDateTimeUtc().toString("HH:mm")).arg(c.count()).arg(conf_ids_.size()).arg(c.count() && !c.has_bands() ? QString("; no bands came with them, so no new-band hunt") : QString()));
     });
 }
+QJsonObject LogPanel::entityStatus(const QString& entity) const {
+    const std::string e = entity.toStdString();
+    const auto status = [](bool any, const std::vector<std::string>& bands) { QJsonArray a; for (const auto& b : bands) a.append(QString::fromStdString(b)); return QJsonObject{{"any", any}, {"bands", a}}; };
+    QJsonObject o{{"entity", entity.isEmpty() ? QJsonValue() : QJsonValue(entity)}};
+    o["confirmed"] = conf_ready_ && !e.empty() ? QJsonValue(status(confirmed_.has(e), confirmed_.bands_of(e))) : QJsonValue();
+    o["worked"] = index_ready_ && !e.empty() ? QJsonValue(status(index_.worked(e), index_.bands_of(e))) : QJsonValue();
+    return o;
+}
 QString LogPanel::confirmedStatus() const { return conf_state_ ? conf_state_->text() : QString(); }
 void LogPanel::setHunt(bool on) { if (hunt_) hunt_->setChecked(on); }
 int LogPanel::dxccNeedKind(const QString& call) const {

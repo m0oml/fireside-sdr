@@ -83,10 +83,12 @@ QButtonGroup* group(QObject* parent, bool exclusive) { auto* g = new QButtonGrou
 
 QFrame* ReceiverPanel::card(const QString& title, QLayout* body) { return theme::makeCard(title, body); }
 
+static QString ignorePath() { return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/fireside/ignore.txt"; }
 ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) : QWidget(parent), threaded_(threaded), audioOut_(new AudioOut(enableAudio, this)) {
     all_dir_ = qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS") ? QDir::tempPath() + QString("/fireside-test-%1/decodes").arg(QCoreApplication::applicationPid())   // tests: never the user's files
                                                                  : QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/fireside/decodes";
-    setObjectName("root"); band_mem_.resize(std::size(kBands)); fireside::dsp::enable_spectral_nr();
+    setObjectName("root"); band_mem_.resize(std::size(kBands));
+    if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) { QFile f(ignorePath()); if (f.open(QIODevice::ReadOnly)) ignore_.parse(f.readAll().toStdString()); } fireside::dsp::enable_spectral_nr();
     auto* root = new QVBoxLayout(this); root->setContentsMargins(12, 12, 12, 8); root->setSpacing(12);
 
     // ---- header: frequency | tuning step | (stretch) | signal
@@ -346,7 +348,7 @@ ReceiverPanel::ReceiverPanel(bool enableAudio, bool threaded, QWidget* parent) :
             if (!first) { clearDecoded(); clearQso(); if (decoderIndex() > 0) rebuildDecoder(); }   /* the old band's half-heard slot and its late decodes are dropped (user 2026-12-14: a station from the band just left was called) */                               // another band: the decodes and the QSO pane start empty (user 2026-11-27)
             if (!first && !restoring_ && !recalling_) applyAutoSideband();
         }
-        noteBand(); heard_ftx_.clear(); { const QString bk = QString::fromStdString(fireside::logbook::band_for_hz(hz)); if (bk != hunt_band_) { hunt_band_ = bk; call_worked_.clear(); dxcc_conf_.clear(); needed_wait_.clear(); needed_unknown_.clear(); } }   /* worked-before answers were for the old band */ if (rtty_pin_ > 0 && decoderIndex() == 3) { rtty_pin_ = 0; rebuildDecoder(); } updateDecoderMarks(); emit dialChanged(hz); });   // a picked RTTY tone means nothing on another dial: look again   // stations heard on another dial are not where they are now
+        noteBand(); heard_ftx_.clear(); last_line_.clear(); { const QString bk = QString::fromStdString(fireside::logbook::band_for_hz(hz)); if (bk != hunt_band_) { hunt_band_ = bk; call_worked_.clear(); dxcc_conf_.clear(); needed_wait_.clear(); needed_unknown_.clear(); } }   /* worked-before answers were for the old band */ if (rtty_pin_ > 0 && decoderIndex() == 3) { rtty_pin_ = 0; rebuildDecoder(); } updateDecoderMarks(); emit dialChanged(hz); });   // a picked RTTY tone means nothing on another dial: look again   // stations heard on another dial are not where they are now
     connect(bandplan_, &QCheckBox::toggled, this, [this](bool on) { spectrum_->setBandPlan(on); });
     connect(avg_, &QComboBox::currentIndexChanged, this, [this](int i) { static const float a[] = {1.f, 0.5f, 0.3f, 0.15f}; spectrum_->setAveraging(a[std::clamp(i, 0, 3)]); });
     spectrum_->setAveraging(0.5f);
@@ -1183,6 +1185,7 @@ void ReceiverPanel::addDecodedText(const QString& t0) {
         const bool mentions_me = !me.isEmpty() && (is_me(m.to, me) || is_me(m.from, me) || ln.left(ln.indexOf(kInfoSep) < 0 ? ln.size() : ln.indexOf(kInfoSep)).contains(" " + me + " "));
         if (m.cq || (mentions_me && !is_me(m.from, me))) emit decodedCall(QString::fromStdString(m.from));     // worked-before / callbook: CQ callers and stations mentioning me only (user 2026-11-20)
         if (m.cq) emit cqDecoded(QString::fromStdString(m.from));
+        if (!is_me(m.from, me)) { if (last_line_.size() > 1000) last_line_.clear(); last_line_[QString::fromStdString(fireside::qrz::base_call(m.from))] = {(ln.indexOf(kInfoSep) < 0 ? ln : ln.left(ln.indexOf(kInfoSep))).trimmed(), callersNow()}; emit ftxDecoded(ln); }
         if (source_live_) emit ftxLine(ln, dialHz(), decoderIndex() == 5 ? QString("FT4") : QString("FT8"));
         const bool to_me = !m.cq && is_me(m.to, me) && !is_me(m.from, me);
         if (!to_me && !is_me(m.from, me) && qsoActiveNow() && (m.cq || (!m.to.empty() && !is_me(m.to, me)))) {   // during a QSO, a station that called us is heard calling someone else (or CQ): it has moved on
@@ -1220,6 +1223,7 @@ void ReceiverPanel::addDecodedText(const QString& t0) {
 qint64 ReceiverPanel::callersNow() const { return callers_now_ ? callers_now_() : QDateTime::currentMSecsSinceEpoch(); }
 void ReceiverPanel::addCaller(const QString& call, const QString& line) {
     const qint64 now = callersNow();
+    if (skipped(call)) return;
     if (moved_on_.contains(call)) {                                                               // worked or removed by hand: not again for 10 min
         const qint64 ago = now - moved_on_.value(call);
         if (ago < kMovedOnMs) {                                                                    // said, so a red line that is not queued is never a mystery
@@ -1277,6 +1281,8 @@ void ReceiverPanel::queueNeeded(const QString& call, const QString& line, bool u
     emit neededQueued(call);
 }
 QString ReceiverPanel::whyNotHunted(const QString& call) const {
+    if (isIgnored(call)) return "on the ignore list";
+    if (skipped(call)) return "skipped over CAT";
     if (confirmedFor(call)) return needLimit(call) == 2 ? QString("its country is confirmed on %1 in Wavelog").arg(hunt_band_) : QString("its country is confirmed in Wavelog");
     return needLimit(call) == 2 ? "already worked on this band" : "already worked";
 }
@@ -1530,7 +1536,7 @@ QList<QPair<double, QString>> ReceiverPanel::recentFtx(qint64 window_ms) {
     return out;
 }
 QPair<QString, QString> ReceiverPanel::nextCaller(const QSet<QString>& skip) const {   // the top of the queue not tried yet: {call, decoded line}
-    for (int i = 0; i < caller_list_.size(); ++i) if (!skip.contains(caller_list_[i].call) && caller_list_[i].call != qso_partner_) return {caller_list_[i].call, caller_list_[i].line};
+    for (int i = 0; i < caller_list_.size(); ++i) if (!skip.contains(caller_list_[i].call) && caller_list_[i].call != qso_partner_ && (caller_list_[i].manual || !isIgnored(caller_list_[i].call))) return {caller_list_[i].call, caller_list_[i].line};
     return {};
 }
 void ReceiverPanel::addQsoTx(const QString& utc, int hz, const QString& msg) {
@@ -1560,9 +1566,11 @@ void ReceiverPanel::writeAll(qint64 slot, const std::string& line) {            
     QFile f(all_dir_ + "/" + day); if (f.open(QIODevice::Append | QIODevice::Text)) { f.write(QByteArray::fromStdString(line)); f.write("\n"); }
 }
 QString ReceiverPanel::qsoPaneText() const { return qso_text_ ? qso_text_->toPlainText() : QString(); }
-bool ReceiverPanel::selectFt(bool ft4) {
-    const double hz = dialHz(); int idx = -1; for (int i = 0; i < int(std::size(kBands)); ++i) if (hz >= kBands[i].lo && hz <= kBands[i].hi) idx = i;
-    if (idx < 0) for (int i = 0; i < int(std::size(kBands)); ++i) if (QString(kBands[i].name) == "20") idx = i;     // between bands: 20 m
+QString ReceiverPanel::bandName() const { const int i = bandIndexOf(dialHz()); return i < 0 ? QString() : QString(kBands[i].name); }
+bool ReceiverPanel::selectFt(bool ft4) { const QString b = bandName(); return selectFtOn(b.isEmpty() ? QString("20") : b, ft4); }   // between bands: 20 m
+bool ReceiverPanel::selectFtOn(const QString& band, bool ft4) {
+    int idx = -1; for (int i = 0; i < int(std::size(kBands)); ++i) if (band == kBands[i].name) idx = i;
+    if (idx < 0) return false;
     double f = 0; for (const auto& m : fireside::bandplan::marks_between(kBands[idx].lo, kBands[idx].hi)) if (QString(m.label) == (ft4 ? "FT4" : "FT8")) { f = m.hz; break; }
     if (f <= 0) { note_ = QString("No %1 frequency on %2 m").arg(ft4 ? "FT4" : "FT8", kBands[idx].name); updateStatus(); syncFtButtons(); return false; }
     setDecoderIndex(ft4 ? 5 : 4);                                                         // USB and the wide filter come with the decoder
@@ -1582,6 +1590,13 @@ void ReceiverPanel::syncFtButtons() {
     if (!ft8_btn_) return; QSignalBlocker a(ft8_btn_), b(ft4_btn_), c(psk_btn_), d(rtty_btn_);
     if (wspr_btn_) { QSignalBlocker w(wspr_btn_); wspr_btn_->setChecked(decoderIndex() == 6); }
     ft8_btn_->setChecked(decoderIndex() == 4); ft4_btn_->setChecked(decoderIndex() == 5); psk_btn_->setChecked(decoderIndex() == 2); rtty_btn_->setChecked(decoderIndex() == 3);
+}
+void ReceiverPanel::skipCall(const QString& call, int minutes) { if (call.isEmpty()) return; skip_until_[call] = callersNow() + qint64(minutes) * 60000; needed_wait_.remove(call); removeCaller(call); }
+void ReceiverPanel::ignoreListChanged() {
+    if (!qEnvironmentVariableIsSet("FIRESIDE_NO_SETTINGS")) { QDir().mkpath(QFileInfo(ignorePath()).absolutePath()); QFile f(ignorePath()); if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(QByteArray::fromStdString(ignore_.text())); }
+    bool gone = false;
+    for (int i = caller_list_.size() - 1; i >= 0; --i) if (!caller_list_[i].manual && isIgnored(caller_list_[i].call)) { caller_list_.removeAt(i); gone = true; }
+    if (gone) renderCallers();
 }
 void ReceiverPanel::setHeardNote(const QString& t) { if (t != heard_note_) { heard_note_ = t; updateStatus(); } }
 void ReceiverPanel::setAntennaWidget(QWidget* body) {

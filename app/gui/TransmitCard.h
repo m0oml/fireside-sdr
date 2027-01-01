@@ -2,6 +2,7 @@
 #include "fireside/calibration.h"
 #include <QFrame>
 #include <QString>
+#include <QHash>
 #include <QSet>
 #include <atomic>
 #include <memory>
@@ -16,6 +17,8 @@
 #include "fireside/cw_practice.h"
 #include "fireside/vox.h"
 #include <functional>
+#include <string>
+#include <vector>
 class QAbstractButton; class QCheckBox; class QComboBox; class QDialog; class QDoubleSpinBox; class QLabel; class QLineEdit; class QProgressBar; class QPushButton; class QSpinBox; class QTimer;
 class RadioPanel; class ReceiverPanel; class PowerMeter; class AudioPanel;
 
@@ -69,6 +72,13 @@ public:
     // Click to reply: a double-clicked FT8/FT4 decoder line. Sets the opposite slot and the right message, queues it (when armed), and from then on the
     // sequencer answers each step (report, R-report, RR73, 73) in our slots, repeating up to 6 times; Stop ends it. The finished QSO goes out on logQso.
     void replyTo(const QString& decoderLine);
+    // CAT \call (user 2026-01-01: no permission tick, any station, heard or not): as double-clicking it. df: our audio Hz (0: the card's, or Clear freq);
+    // their_parity: 0 even, 1 odd, -1: as last heard, else keep our slot. false: why says why not. Refused during a QSO.
+    bool catCall(const QString& call, int df, int their_parity, QString& why);
+    void setCatCommands(std::function<int(const std::string&, const std::vector<std::string>&, std::string&)> f) { cat_commands_ = std::move(f); }
+    QString qsoPartnerNow() const;                       // "" when not working anyone
+    QString qsoStageNow() const; int qsoTriesNow() const;
+    bool transmitReady() const; int ourParity() const; int txAudioHz() const; double ftPowerW() const;
     void cancelQso(const QString& call);                  // the x on the QSO pane's header: end that QSO by hand (not logged), stop its over, go on to the next (auto mode)
     void neededHeard(const QString& call);               // the hunt queued a needed-DXCC station calling CQ: while we are calling CQ (auto sequence, armed), call it now
     void heardLine(const QString& decoderLine);          // every decoded line addressed to me (the sequencer moves on; nothing is sent here)
@@ -93,6 +103,7 @@ public:
     QString qsoText() const;                             // the sequencer's one-line state ("" if idle)
     bool qsoActive() const { return seq_ && seq_->active() && seq_->stage() != fireside::seq::Stage::Cq; }   // working a station (not calling CQ, not idle)
     QString statusText() const;
+    void note(const QString& m) { report(m); }            // a line on the status and in the log (CAT commands)
     // CW (semi break-in): the KEY jack's paddle or straight key keys an over while the screen is in CW, transmit is armed and "Paddle keys" is
     // ticked; typed text (or a memory) goes out with Send. TxControl::cw() does the keying (the gate, limits and clamp); see TransmitCardCw.cpp.
     QWidget* cwPart() const { return cw_part_; }
@@ -209,6 +220,8 @@ private:
 public:
     QCheckBox* huntIdleBox() const { return hunt_idle_; }
 private:
+    std::function<int(const std::string&, const std::vector<std::string>&, std::string&)> cat_commands_; QString cat_called_; QHash<QString, qint64> cat_rest_;
+
     static constexpr int kCallerTries = 3;                                         // a waiting caller answered by auto mode: this many tries, then the next one
     void takeLog();
     fireside::txc::PcmFactory pcmFactory() const;

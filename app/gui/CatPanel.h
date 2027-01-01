@@ -1,7 +1,7 @@
 #pragma once
 // The Device tab's CAT card: a Hamlib "NET rigctl" server (fireside/rigctl.h) on 127.0.0.1 only (default port 4532, as rigctld), so
 // WSJT-X, JTDX, fldigi, GridTracker, WaveLogGate, CQRLOG ... can follow and set this app's dial and mode (Hamlib rig model 2).
-// It tunes through ReceiverPanel::setDialHz, the same path as the digits and the band buttons. It holds nothing that can transmit: a client's
+// It tunes through ReceiverPanel::setDialHz, the same path as the digits and the band buttons. It cannot key by itself: \call goes to the Transmit card (user 2026-01-01: no tick), and a client's
 // PTT request is handed to the rigctl::PttRequest the window attaches (the Transmit card, which decides); without one PTT is refused.
 // On by default; remembered in QSettings "fireside/cat" (never with FIRESIDE_NO_SETTINGS: tests start it themselves).
 #include <QWidget>
@@ -21,6 +21,7 @@ public:
     bool listening() const;
     int port() const;                                   // the port in use (0 if not listening)
     int clients() const { return int(sessions_.size()); }
+    bool hasSubscribers() const; void broadcast(const QByteArray& line);   // \subscribe decodes
     uint64_t refusedPtt() const { return refused_ptt_; }
     QString statusText() const;
     QCheckBox* enableBox() const { return enable_; }

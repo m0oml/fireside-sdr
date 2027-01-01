@@ -57,6 +57,9 @@ struct AutoControl {
     virtual int set_power(const std::string&, double) { return kENavail; }
     // \get_schedule (user 2026-12-17): the band scheduler's state in one line (rule, band/mode, stations, paused...). kENavail without one.
     virtual int get_schedule(std::string&) { return kENavail; }
+    // The station-calling commands (user 2026-01-01): get_state, get_needed, call, skip, ignore, unignore, get_ignored, set_band, set_mode FT8|FT4.
+    // `args`: the words after the command. A non-empty reply (one JSON line) is sent instead of RPRT 0. kENavail without an app behind it.
+    virtual int command(const std::string&, const std::vector<std::string>&, std::string&) { return kENavail; }
 };
 
 // One client connection: bytes in, reply bytes out. Commands may come several to a line ("F 7074000 M USB 2400") or one per line,
@@ -68,9 +71,10 @@ public:
     bool closed() const { return closed_; }                // the client sent q / \quit
     uint64_t refused_ptt() const { return refused_ptt_; }
     uint64_t commands() const { return commands_; }
+    bool subscribed() const { return subscribed_; }        // \subscribe decodes: the app streams one JSON line per decode to this client
     std::string last_command() const { return last_; }
 private:
-    Backend& b_; PttRequest* ptt_; int client_; AutoControl* auto_; std::string buf_; bool closed_ = false; int data_req_ = -1;   // -1: the client never set a mode (data follows the decoder); 0 / 1: what it last asked for
+    Backend& b_; PttRequest* ptt_; int client_; AutoControl* auto_; std::string buf_; bool closed_ = false, subscribed_ = false; int data_req_ = -1;   // -1: the client never set a mode (data follows the decoder); 0 / 1: what it last asked for
     uint64_t refused_ptt_ = 0, commands_ = 0; std::string last_;
     std::string line(const std::string& text);
 };

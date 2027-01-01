@@ -21,7 +21,10 @@ const Cmd kCmds[] = {
     {'I', "set_split_freq", 1}, {'x', "get_split_mode", 0}, {'X', "set_split_mode", 2}, {'_', "get_info", 0},
     {0, "get_powerstat", 0}, {0, "set_powerstat", 1}, {0, "chk_vfo", 0}, {0, "dump_state", 0}, {0, "get_vfo_info", 1}, {0, "set_vfo_opt", 1}, {0, "get_lock_mode", 0}, {0, "set_lock_mode", 1},
     {'q', "quit", 0}, {'Q', "quit", 0},
-    {0, "get_auto", 1}, {0, "set_auto", 2}, {0, "get_power", 1}, {0, "set_power", 2}, {0, "get_schedule", 0},                                                   // Fireside's own (long form only): see AutoControl
+    {0, "get_auto", 1}, {0, "set_auto", 2}, {0, "get_power", 1}, {0, "set_power", 2}, {0, "get_schedule", 0},
+    {0, "get_state", 0}, {0, "get_ignored", 0}, {0, "get_needed", -1}, {0, "call", -1}, {0, "skip", -1}, {0, "ignore", -1}, {0, "unignore", -1}, {0, "set_band", -1},   // -1: the rest of the line
+    {0, "subscribe", -1}, {0, "unsubscribe", 0},
+                                                      // Fireside's own (long form only): see AutoControl
     // not available here (RPRT -11); send_morse / send_voice_mem would transmit: rejected (RPRT -9)
     {'l', "get_level", 1}, {'L', "set_level", 2}, {'u', "get_func", 1}, {'U', "set_func", 2}, {'p', "get_parm", 1}, {'P', "set_parm", 2},
     {'j', "get_rit", 0}, {'J', "set_rit", 1}, {'z', "get_xit", 0}, {'Z', "set_xit", 1}, {'y', "get_ant", 1}, {'Y', "set_ant", 2},
@@ -92,7 +95,7 @@ std::string Session::line(const std::string& text) {
         const Cmd* c = find(t);
         ++commands_; last_ = t; if (ptt_) ptt_->heartbeat(client_);
         if (!c) { out += "RPRT -4\n"; break; }                                                  // unknown: nothing done, the rest of the line dropped
-        std::vector<std::string> a; while (int(a.size()) < c->nargs && i < tok.size()) a.push_back(tok[i++]);
+        std::vector<std::string> a; while ((c->nargs < 0 || int(a.size()) < c->nargs) && i < tok.size()) { if (c->nargs < 0 && tok[i] == "q" && i + 1 == tok.size()) break; a.push_back(tok[i++]); }
         const std::string n = c->name;
         int code = kOk; std::vector<std::pair<std::string, std::string>> kv; std::string raw;
         const bool data = (b_.mode_index() == 0 || b_.mode_index() == 1) && (data_req_ < 0 ? b_.digital() : data_req_ == 1);   // the client's own choice wins once it made one
@@ -106,6 +109,9 @@ std::string Session::line(const std::string& text) {
             else b_.set_freq(std::round(hz));
         }
         else if (n == "get_mode") kv = {{"Mode", mode_name(b_.mode_index(), data)}, {"Passband", num(b_.width())}};
+        else if (n == "set_mode" && !a.empty() && (a[0] == "FT8" || a[0] == "FT4")) {          // not a radio mode: the digital mode and its dial on this band
+            if (a.size() > 1 && a[1] != "0") code = kEInval; else if (!auto_) code = kENavail; else { std::string r; code = auto_->command(n, {a[0]}, r); }
+        }
         else if (n == "set_mode") {
             bool d = false; double w = 0; const int m = a.empty() ? -1 : mode_from_name(a[0], &d);
             if (!need(1)) {} else if (m < 0) code = kENavail;
@@ -144,6 +150,12 @@ std::string Session::line(const std::string& text) {
             if (!need(2)) {} else if (a[1] != "0" && a[1] != "1") code = kEInval; else if (!auto_) code = kENavail; else code = auto_->set_auto(a[0], a[1] == "1");
         }
         else if (n == "get_schedule") { std::string st; if (!auto_) code = kENavail; else if ((code = auto_->get_schedule(st)) == kOk) { for (char& ch : st) if (ch == '\n' || ch == '\r') ch = ' '; kv = {{"Schedule", st}}; } }
+        else if (n == "get_state" || n == "get_ignored" || n == "get_needed" || n == "call" || n == "skip" || n == "ignore" || n == "unignore" || n == "set_band") {
+            std::string r; code = auto_ ? auto_->command(n, a, r) : kENavail;
+            if (code == kOk && !r.empty()) { out += r + "\n"; continue; }
+        }
+        else if (n == "subscribe") { if (a.size() != 1 || a[0] != "decodes") code = kEInval; else if (!auto_) code = kENavail; else subscribed_ = true; }
+        else if (n == "unsubscribe") subscribed_ = false;
         else if (n == "get_power") {
             double w = 0;
             if (!need(1)) {} else if (!auto_) code = kENavail; else if ((code = auto_->get_power(a[0], w)) == kOk) { char v[32]; std::snprintf(v, sizeof v, "%g", w); kv = {{"Power", v}}; }
